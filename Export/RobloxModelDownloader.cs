@@ -203,10 +203,11 @@ namespace Rbx2Source.Export
 
         // With a cloud key: the Roblox endpoint an API route stands for (the API answers with that endpoint's own JSON), or a
         // CDN file as it is. Null for a route with no public Roblox endpoint (the profile background), which stays on the API.
-        private Uri ToRoblox(Uri uri)
+        private Uri ToRoblox(Uri uri) => cloudKey == null ? null : RobloxEquivalent(uri);
+
+        // The Roblox endpoint an API request stands for (null when there is none).
+        private Uri RobloxEquivalent(Uri uri)
         {
-            if (cloudKey == null)
-                return null;
             if (IsRobloxCdn(uri))
                 return uri;
             if (!IsApi(uri))
@@ -265,8 +266,25 @@ namespace Rbx2Source.Export
                     return response;
                 response.Dispose();
             }
-            return await SendAsync(ToApi(uri), assetFormat, cancellation).ConfigureAwait(false);
+            HttpResponseMessage api = await SendAsync(ToApi(uri), assetFormat, cancellation).ConfigureAwait(false);
+            // The API is rate-limited by Roblox (it serves every user): Roblox's public endpoints (users, avatars, catalog and
+            // 2D thumbnails, which need no key) are asked directly instead.
+            if ((int)api.StatusCode == 429 && direct == null && RobloxEquivalent(uri) is Uri open && IsRobloxApi(open) && !NeedsKey(open))
+            {
+                HttpResponseMessage fallback = await SendAsync(open, assetFormat, cancellation).ConfigureAwait(false);
+                if (fallback.IsSuccessStatusCode)
+                {
+                    api.Dispose();
+                    return fallback;
+                }
+                fallback.Dispose();
+            }
+            return api;
         }
+
+        // Asset delivery and the 3D renders need a cloud key; Roblox's other public endpoints do not.
+        private static bool NeedsKey(Uri target) => IsRobloxApi(target) && (target.Host == "apis.roblox.com" ||
+            target.Host == "thumbnails.roblox.com" && target.AbsolutePath.EndsWith("-3d", StringComparison.Ordinal));
 
         private async Task<HttpResponseMessage> SendAsync(Uri target, string assetFormat, CancellationToken cancellation)
         {
@@ -276,8 +294,7 @@ namespace Rbx2Source.Export
                 {
                     // Roblox's public endpoints (users, avatars, catalog, 2D thumbnails) need no key, and a key without their
                     // permission could be refused; only asset delivery and the 3D renders get it.
-                    bool needsKey = IsRobloxApi(target) && (target.Host == "apis.roblox.com" ||
-                        target.Host == "thumbnails.roblox.com" && target.AbsolutePath.EndsWith("-3d", StringComparison.Ordinal));
+                    bool needsKey = NeedsKey(target);
                     // Signed CDN locations do not need the format header; asset routes do.
                     if (assetFormat != null && !IsRobloxCdn(target))
                         request.Headers.TryAddWithoutValidation("Roblox-AssetFormat", assetFormat);
@@ -303,9 +320,10 @@ namespace Rbx2Source.Export
                     }
                     int status = (int)response.StatusCode;
                     bool transient = status == 429 || status == 408 || status == 500 || status == 502 || status == 503 || status == 504;
-                    if (!transient || attempt >= RateLimitRetries)
-                        return response;
                     TimeSpan? asked = response.Headers.RetryAfter?.Delta ?? response.Headers.RetryAfter?.Date - DateTimeOffset.UtcNow;
+                    // A limit that lasts longer than a minute is not waited out.
+                    if (!transient || attempt >= RateLimitRetries || asked > TimeSpan.FromMinutes(1))
+                        return response;
                     TimeSpan wait = asked.HasValue && asked.Value > TimeSpan.Zero
                         ? TimeSpan.FromSeconds(Math.Min(asked.Value.TotalSeconds, 15)) : TimeSpan.FromSeconds(2 << attempt);
                     response.Dispose();
@@ -593,7 +611,8 @@ namespace Rbx2Source.Export
             FaceShapeBuilder.HeadFit fit = texture != null && !classic ? FaceShapeBuilder.Fit(mesh, model, headGroup, cancellation) : null;
             if (fit != null && !fit.SameShape)
             {
-                progress?.Report("The head mesh's shape differs from the rendered head; the rendered head is kept.");
+                progress?.Report("The head mesh's shape differs from the rendered head (by " + (fit.ShapeDifference * 100).ToString("0.#", CultureInfo.InvariantCulture) +
+                    "% of its height); the rendered head is kept.");
                 fit = null;
             }
             if (fit != null)
@@ -1121,7 +1140,7 @@ namespace Rbx2Source.Export
             bool vrchatShapes = true, bool singleTexture = false, float scale = 1, bool connectJoints = false, BundleInfo bundle = null,
             bool applyMood = true, bool ownFolder = true, string modelFile = null, IReadOnlyDictionary<BodyPart, string> r6Attachments = null, string deadlockHero = null,
             string exportName = null, string l4d2Survivor = null, string tf2Class = null, bool firstPersonHands = true, bool npcs = false,
-            long? meshId = null, long? textureId = null)
+            long? meshId = null, long? textureId = null, string cssCharacter = null)
         {
             // Deadlock's animations turn hands and feet far more than other games': a limb hung from one swings wildly.
             if (format == ExportFormat.Deadlock)
@@ -1156,14 +1175,31 @@ namespace Rbx2Source.Export
             // The Source formats build the same Source model; Valve's player skeleton is read from Garry's Mod's files, or for
             // Left 4 Dead 2 and Team Fortress 2 from the replaced character's own.
             bool source = format == ExportFormat.GarrysMod || format == ExportFormat.SourceFilmmaker || format == ExportFormat.Left4Dead2 ||
-                format == ExportFormat.TeamFortress2;
+                format == ExportFormat.TeamFortress2 || format == ExportFormat.CounterStrikeSource;
             GarrysModInstall garrysMod = null;
             SfmInstall sfm = null;
             L4d2Install l4d2 = null;
             L4d2Survivor survivor = null;
             Tf2Install tf2 = null;
             Tf2Class playerClass = null;
-            if (format == ExportFormat.TeamFortress2)
+            CssInstall css = null;
+            CssCharacter character = null;
+            if (format == ExportFormat.CounterStrikeSource)
+            {
+                // An avatar or bundle replaces a player model; a mesh, model or catalog item becomes a static prop.
+                character = !avatar ? null : CssCharacter.Find(cssCharacter ?? "") ?? throw new InvalidDataException("Choose the player model to replace.");
+                string windowsOnly = OperatingSystem.IsWindows() ? "" : " On Linux and macOS, install the Windows version of Counter-Strike: Source " +
+                    "(in Steam: Properties > Compatibility > Force the use of a Steam Play compatibility tool) and Wine.";
+                css = CssInstall.Find() ?? throw new InvalidDataException("Counter-Strike: Source was not found. Install it through Steam: the player " +
+                    "model's skeleton and animations are read from its files." + windowsOnly);
+                // Counter-Strike: Source may not ship studiomdl; another Source 2013 game's compiles the same models.
+                css.Compiler = new[] { SourceExporter.StudioMdlFor(css.StudioMdl), css.StudioMdl, Tf2Install.Find()?.StudioMdl,
+                    GarrysModInstall.Find(GarrysModPath)?.StudioMdl }.FirstOrDefault(path => path != null && File.Exists(path))
+                    ?? throw new InvalidDataException("No model compiler was found: Counter-Strike: Source has no studiomdl, and neither Team Fortress 2 " +
+                        "nor Garry's Mod (whose studiomdl compiles the same models) is installed. Choose a studiomdl in Settings > Model compiler." + windowsOnly);
+                faceTracking = false;
+            }
+            else if (format == ExportFormat.TeamFortress2)
             {
                 // An avatar or bundle replaces a class; a place becomes a map; a mesh, model or catalog item becomes a static prop.
                 bool map = !avatar;
@@ -1172,7 +1208,7 @@ namespace Rbx2Source.Export
                     "(in Steam: Properties > Compatibility > Force the use of a Steam Play compatibility tool) and Wine.";
                 tf2 = Tf2Install.Find() ?? throw new InvalidDataException("Team Fortress 2 was not found. Install it through Steam: " + (map
                     ? "its map compiler builds the map." : "the class's skeleton and animations are read from its files.") + windowsOnly);
-                if (!File.Exists(tf2.StudioMdl) || !map && !File.Exists(tf2.VpkTool))
+                if (!File.Exists(SourceExporter.StudioMdlFor(tf2.StudioMdl)) || !map && !File.Exists(tf2.VpkTool))
                     throw new InvalidDataException("Team Fortress 2's model compiler was not found (bin\\studiomdl.exe and bin\\vpk.exe). Verify the " +
                         "game's files in Steam (Properties > Installed Files)." + windowsOnly);
                 faceTracking = false;
@@ -1185,7 +1221,7 @@ namespace Rbx2Source.Export
                     "(in Steam: Properties > Compatibility > Force the use of a Steam Play compatibility tool) and Wine.";
                 l4d2 = L4d2Install.Find() ?? throw new InvalidDataException("Left 4 Dead 2 was not found. Install it through Steam: the survivor's " +
                     "skeleton and animations are read from its files." + windowsOnly);
-                if (!File.Exists(l4d2.StudioMdl) || !File.Exists(l4d2.VpkTool))
+                if (!File.Exists(SourceExporter.StudioMdlFor(l4d2.StudioMdl)) || !File.Exists(l4d2.VpkTool))
                     throw new InvalidDataException("Left 4 Dead 2's model compiler was not found (bin\\studiomdl.exe and bin\\vpk.exe). Install the " +
                         "Left 4 Dead 2 Authoring Tools through Steam (Library > Tools)." + windowsOnly);
                 faceTracking = false;
@@ -1231,8 +1267,18 @@ namespace Rbx2Source.Export
                     }
                     catch (InvalidDataException) when (meshContents != null)
                     {
-                        throw new InvalidDataException("Mesh " + meshId.Value + " could not be downloaded or read. Check that it is a mesh's " +
-                            "asset ID (the number in a MeshId, such as rbxassetid://12221720), not a catalog item, model or decal.");
+                        // A MeshPart's or model's asset ID (a model file rather than a mesh) exports as that model.
+                        byte[] asset = await DownloadAssetAsync(meshId.Value, cancellation).ConfigureAwait(false);
+                        if (asset.Length > 8 && System.Text.Encoding.ASCII.GetString(asset, 0, 7) == "<roblox")
+                        {
+                            progress?.Report("Asset " + meshId.Value + " is a model, not a mesh: exporting the model.");
+                            contents = fileContents = ModelFileBuilder.Read(asset);
+                            model = await ModelFileBuilder.BuildAsync(contents, (assetId, token) => DownloadAssetAsync(assetId, token),
+                                localTextures, progress, cancellation).ConfigureAwait(false);
+                        }
+                        else
+                            throw new InvalidDataException("Mesh " + meshId.Value + " could not be downloaded or read. Check that it is a mesh's " +
+                                "asset ID (the number in a MeshId, such as rbxassetid://12221720), not a catalog item, model or decal.");
                     }
             }
             else if (!avatar && string.IsNullOrWhiteSpace(descriptorUrl))
@@ -1658,7 +1704,7 @@ namespace Rbx2Source.Export
                     if (File.Exists(previousId))
                         File.Copy(previousId, Path.Combine(staging, SfmWorkshop.IdFile), true);
                 }
-                else if (format == ExportFormat.Left4Dead2 || format == ExportFormat.TeamFortress2)
+                else if (format == ExportFormat.Left4Dead2 || format == ExportFormat.TeamFortress2 || format == ExportFormat.CounterStrikeSource)
                 {
                     // The replaced character's HUD pictures: the avatar's headshot and full-body render, or the bundle's picture.
                     byte[] head = null, body = null;
@@ -1680,7 +1726,7 @@ namespace Rbx2Source.Export
                     // The replacement and its first-person arms, packed into a .vpk beside their sources.
                     fileName = SourceExporter.Export(new ExportScene(model, rig, face, scale), textures, maps, staging, name, null, progress, cancellation,
                         username, itemLabel, itemType, gearGroups, accessoryGroups: accessoryBodygroups, l4d2: l4d2, survivor: survivor, headshot: head, bodyShot: body,
-                        tf2: tf2, tf2Class: playerClass, hands: firstPersonHands);
+                        tf2: tf2, tf2Class: playerClass, hands: firstPersonHands, css: css, cssCharacter: character);
                     Directory.Delete(Path.Combine(staging, textureDir), true);
                     foreach (string file in atlas?.Files ?? new List<string>())
                         if (File.Exists(Full(file)))
@@ -1793,6 +1839,10 @@ namespace Rbx2Source.Export
                     if (Directory.GetFileSystemEntries(folder).Length == 0)
                         Directory.Delete(folder);
                 }
+                // A place's own sky has no place in a model file: its six images are saved beside the model.
+                if (fileContents?.IsPlace == true && !source && !game)
+                    await ModelFileBuilder.WriteSkyAsync(fileContents, Path.Combine(staging, "Sky"), (assetId, token) => DownloadAssetAsync(assetId, token),
+                        progress, cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
                 if (flat)
                 {
@@ -1807,16 +1857,8 @@ namespace Rbx2Source.Export
             }
             catch (Exception)
             {
-                try
-                {
-                    Directory.Delete(staging, true);
-                }
-                catch (Exception cleanupError) when (cleanupError is IOException || cleanupError is UnauthorizedAccessException)
-                {
-                    // The export's own error is the one to show; leftover temporary files only get a note.
-                    if (Directory.Exists(staging))
-                        progress?.Report("Temporary files could not be removed from " + staging + ": " + cleanupError.Message);
-                }
+                // The export's own error is the one to show; leftover temporary files only get a note.
+                DeleteStaging(staging, progress);
                 throw;
             }
         }
@@ -2017,16 +2059,40 @@ namespace Rbx2Source.Export
                 catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
                 {
                 }
-            try
-            {
-                Directory.Delete(staging, true);
-            }
-            catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
-            {
-                progress?.Report("Temporary files could not be removed from " + staging + ": " + error.Message);
-            }
+            DeleteStaging(staging, progress);
             progress?.Report("The previous export is open in another program (for example Garry's Mod), so its files were replaced in place." +
                 (kept > 0 ? " " + kept + " old file(s) in use could not be removed." : ""));
+        }
+
+        // Removes the export's temporary folder. A folder synced by OneDrive (or scanned by antivirus) is held for a moment
+        // after its files are written, so removing it was refused ("Access to the path ... is denied"): it is tried again
+        // for a few seconds, with read-only flags cleared. What still can't be removed gets a plain note.
+        private static void DeleteStaging(string staging, IProgress<string> progress)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    if (!Directory.Exists(staging))
+                        return;
+                    foreach (string file in Directory.EnumerateFiles(staging, "*", SearchOption.AllDirectories))
+                        File.SetAttributes(file, FileAttributes.Normal);
+                    Directory.Delete(staging, true);
+                    return;
+                }
+                catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                {
+                    if (attempt < 5)
+                    {
+                        Thread.Sleep(250 * (attempt + 1));
+                        continue;
+                    }
+                    if (Directory.Exists(staging))
+                        progress?.Report("RoPorter's temporary folder " + staging + " could not be removed (" + error.Message + "). It is safe to " +
+                            "delete it yourself; if the folder is synced by OneDrive, choosing an output folder outside OneDrive avoids this.");
+                    return;
+                }
+            }
         }
 
         private static async Task MoveAsync(string source, string destination, IProgress<string> progress, CancellationToken cancellation)

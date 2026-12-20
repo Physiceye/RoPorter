@@ -42,7 +42,7 @@ namespace Rbx2Source.Export
                     Under(Path.Combine("sourceengine", "hl2_misc.vpk")), Under("garrysmod"), Under("sourceengine") },
                 Platform = new[] { Under(Path.Combine("platform", "platform_misc.vpk")), Under("platform") },
                 // Garry's Mod lists gm_ maps under Sandbox.
-                Prefix = "gm_", Sky = "painted", Addon = true
+                Prefix = "gm_", Sky = "sky_day01_01", Addon = true
             };
         }
 
@@ -81,6 +81,9 @@ namespace Rbx2Source.Export
             public double Area, Extent, MinZ, MaxZ;
             // World units per texel of the face's texture (sets how often a Roblox material's texture repeats).
             public double TextureScale = 0.25;
+            // Texture axes and shifts (in texels) set for the face, as studs need; otherwise from its main direction.
+            public double[] U, V;
+            public double UShift, VShift;
             // A displacement's dispinfo block (terrain), written inside the side.
             public string Displacement;
         }
@@ -219,7 +222,9 @@ namespace Rbx2Source.Export
 
             public async Task<string> ExportAsync()
             {
-                string vbsp = Tool("vbsp.exe"), vvis = Tool("vvis.exe"), vrad = Tool("vrad.exe"), studiomdl = Tool("studiomdl.exe");
+                string vbsp = Tool("vbsp.exe"), vvis = Tool("vvis.exe"), vrad = Tool("vrad.exe"), studiomdl = SourceExporter.StudioMdlFor(game.Tool("studiomdl.exe"));
+                if (!File.Exists(studiomdl))
+                    studiomdl = Tool("studiomdl.exe");
                 Directory.CreateDirectory(materialFolder);
                 List<PlacedPart> parts = Fit(contents.Parts.Where(p => p.Visible || p.CanCollide).ToList());
                 lightHolders = new HashSet<RobloxInstance>(parts.Where(p => Lights(p).Any(l => l.ClassName != "SurfaceLight")).Select(p => p.Instance));
@@ -310,8 +315,9 @@ namespace Rbx2Source.Export
                     // No t-junction repair: on a large place it overflows vbsp (a road of many parts merges into one face
                     // with too many edges to fix).
                     string log;
-                    // The October 2026 vbsp crashes on loose textures like studiomdl (see HideTextures); vrad reads them fine.
-                    using (SourceExporter.HideTextures(folder))
+                    // The October 2026 vbsp crashes on loose textures like studiomdl (see HideTextures); vrad reads them fine. The
+                    // sky's stay: vbsp builds the default cubemap from them.
+                    using (SourceExporter.HideTextures(folder, "skybox"))
                         log = Run(vbsp, gameArgument + "-notjunc \"" + SourceExporter.ToolPath(vmf) + "\"");
                     File.WriteAllText(Path.Combine(src, "vbsp.log"), log);
                     if (!File.Exists(bsp))
@@ -589,6 +595,7 @@ namespace Rbx2Source.Export
                 bool mirrored = scale[0] * scale[1] * scale[2] < 0;
                 var sides = new List<Side>();
                 var outlines = new List<List<double[]>>();
+                var faceIds = new List<int>();
                 List<float[][]> polygons = ModelFileBuilder.Polygons(part.Shape, 0, out _);
                 var low = new[] { double.MaxValue, double.MaxValue, double.MaxValue };
                 var high = new[] { double.MinValue, double.MinValue, double.MinValue };
@@ -608,6 +615,7 @@ namespace Rbx2Source.Export
                         return false;
                     sides.Add(side);
                     outlines.Add(points);
+                    faceIds.Add(PartSurfaces.Face(PolygonNormal(polygon)));
                 }
                 if (Enumerable.Range(0, 3).Min(axis => high[axis] - low[axis]) < 0.1)
                     return false;
@@ -630,11 +638,20 @@ namespace Rbx2Source.Export
                     Point(-p[1] / units + center[0], p[2] / units + center[1], -p[0] / units + center[2]);
                 string material = part.Visible ? ColorMaterial(part) : "TOOLS/TOOLSINVISIBLE";
                 bool textured = part.Visible && part.Material != PlacedPart.NeonMaterial && RobloxContent.HasMaterialTexture(part.Material);
-                foreach (Side side in sides)
+                for (int i = 0; i < sides.Count; i++)
                 {
+                    Side side = sides[i];
                     side.Material = material;
                     if (textured)
                         side.TextureScale = MaterialTexel(4);
+                    int section = part.Visible && part.Surfaces != null && faceIds[i] >= 0 ? part.Surfaces[faceIds[i]] : -1;
+                    if (section >= 0)
+                    {
+                        // Studs, inlets or universal: their texture as the detail, laid from the face's corner.
+                        side.Material = ColorMaterial(part, section);
+                        side.TextureScale = MaterialTexel(4);
+                        SurfaceAxes(side, part, faceIds[i]);
+                    }
                 }
                 if (part.Visible)
                 {
@@ -647,6 +664,29 @@ namespace Rbx2Source.Export
                     : part.CanCollide ? Group.Detail : Group.Illusionary;
                 brushes.Add(new Brush { Sides = sides, Group = group });
                 return true;
+            }
+
+            // A flat polygon's normal (counter-clockwise from outside).
+            private static float[] PolygonNormal(float[][] polygon)
+            {
+                float[] u = Subtract(polygon[1], polygon[0]), v = Subtract(polygon[2], polygon[0]);
+                return new[] { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+            }
+
+            // A face's texture axes along its right and down directions (as a Decal lies), starting at its top left corner, so
+            // studs line up with the part's edges as in Roblox.
+            private void SurfaceAxes(Side side, PlacedPart part, int face)
+            {
+                float[][] axes = ModelFileBuilder.FaceAxes[face];
+                double[] origin = SourceQuiet(part.CFrame, 0, 0, 0);
+                (double[] Axis, double Shift) Along(float[] direction)
+                {
+                    double[] axis = Matrix.Scale(Matrix.Subtract(SourceQuiet(part.CFrame, direction[0], direction[1], direction[2]), origin), 1 / units);
+                    float half = (Math.Abs(direction[0]) * part.Size[0] + Math.Abs(direction[1]) * part.Size[1] + Math.Abs(direction[2]) * part.Size[2]) / 2;
+                    return (axis, (half * units - Matrix.Dot(origin, axis)) / side.TextureScale);
+                }
+                (side.U, side.UShift) = Along(axes[1]);
+                (side.V, side.VShift) = Along(axes[2]);
             }
 
             // Source coordinates without growing the map's bounds (for geometry that may not be kept).
@@ -739,22 +779,24 @@ namespace Rbx2Source.Export
 
             // A lightmapped material in the part's colour (Neon is fullbright, as in Roblox), with the part's Roblox material
             // (wood, brick...) as a detail texture multiplying the colour, as Roblox's shading does.
-            private string ColorMaterial(PlacedPart part)
+            // A face showing studs, inlets or universal (section >= 0) has their texture, with the material's, as its detail.
+            private string ColorMaterial(PlacedPart part, int section = -1)
             {
                 int alpha = Byte(1 - part.Transparency);
                 bool neon = part.Material == PlacedPart.NeonMaterial;
                 string surface = SurfaceProp(part.Material);
                 string texture = "c_" + Hex(part.Color);
-                string detail = neon ? null : MaterialTexture(part.Material, true);
-                string name = texture + "_" + (detail != null ? RobloxContent.MaterialName(part.Material).ToLowerInvariant() : surface) +
-                    (alpha < 255 ? "_a" + alpha.ToString("x2") : "") + (neon ? "_neon" : "");
+                string detail = section >= 0 ? SurfaceDetail(part.Material, section) : neon ? null : MaterialTexture(part.Material, true);
+                string name = texture + "_" + (RobloxContent.HasMaterialTexture(part.Material) && !neon ? RobloxContent.MaterialName(part.Material).ToLowerInvariant() : surface) +
+                    (section >= 0 ? "_" + PartSurfaces.Name(section).ToLowerInvariant() : "") + (alpha < 255 ? "_a" + alpha.ToString("x2") : "") + (neon ? "_neon" : "");
                 if (materials.Add(name))
                 {
                     SolidTexture(texture, part.Color);
                     var vmt = new StringBuilder("\"").Append(neon ? "UnlitGeneric" : "LightmappedGeneric").Append("\"\n{\n");
                     vmt.Append("\t\"$basetexture\" \"").Append(materialDir).Append(texture).Append("\"\n");
                     if (detail != null)
-                        vmt.Append("\t\"$detail\" \"").Append(materialDir).Append(detail).Append("\"\n\t\"$detailscale\" \"1\"\n\t\"$detailblendmode\" \"0\"\n");
+                        vmt.Append("\t\"$detail\" \"").Append(materialDir).Append(detail).Append("\"\n\t\"$detailscale\" \"")
+                            .Append(F(section >= 0 ? RobloxContent.PartStudsPerTile / PartSurfaces.Span : 1)).Append("\"\n\t\"$detailblendmode\" \"0\"\n");
                     vmt.Append("\t\"$surfaceprop\" \"").Append(surface).Append("\"\n");
                     if (alpha < 255)
                         vmt.Append("\t\"$translucent\" \"1\"\n\t\"$alpha\" \"").Append(F(alpha / 255.0)).Append("\"\n");
@@ -783,6 +825,26 @@ namespace Rbx2Source.Export
                 }
             }
 
+            // The glow for a model material whose texture's alpha is its transparency (decals, see-through parts and images).
+            // VertexLitGeneric's $selfillum takes the base texture's alpha as its mask, and the material is then drawn solid:
+            // a decal's clear areas came out black (issue #55). A plain white mask leaves the alpha to the transparency.
+            private string SeeThroughGlow
+            {
+                get
+                {
+                    if (AmbientGlow.Length == 0)
+                        return "";
+                    string mask = Path.Combine(materialFolder, "glowmask.vtf");
+                    if (!File.Exists(mask))
+                        using (var white = new Picture(4, 4))
+                        {
+                            white.SetPixels(Enumerable.Repeat(unchecked((int)0xFFFFFFFF), 16).ToArray());
+                            VtfWriter.Write(white, mask, VtfWriter.Kind.Color);
+                        }
+                    return AmbientGlow + "\t\"$selfillummask\" \"" + materialDir + "glowmask\"\n";
+                }
+            }
+
             // A Roblox material's colour map as a texture in the map's materials: halved for a detail texture (Source doubles
             // detail textures as it multiplies them in), or as it is for a model's base texture, faded by an opacity (0-255) for a
             // see-through part. Null for materials with none.
@@ -803,6 +865,42 @@ namespace Rbx2Source.Export
                             FadeAlpha(copy, alpha / 255.0);
                         VtfWriter.Write(copy, vtf, VtfWriter.Kind.Color, compress: true);
                     }
+                return name;
+            }
+
+            // Studs, inlets or universal over a material's colour map (or plain), halved as a detail texture.
+            private string SurfaceDetail(int material, int section)
+            {
+                byte[] image = RobloxContent.MaterialTexture(material);
+                string name = "surf_" + PartSurfaces.Name(section).ToLowerInvariant() + (image != null ? "_" + RobloxContent.MaterialName(material).ToLowerInvariant() : "");
+                string vtf = Path.Combine(materialFolder, name + ".vtf");
+                if (!File.Exists(vtf))
+                    using (Picture picture = PartSurfaces.Texture(section, image, new float[] { 1, 1, 1 }, 0.5f))
+                        VtfWriter.Write(picture, vtf, VtfWriter.Kind.Color, compress: true);
+                return name;
+            }
+
+            // A model material for a face showing studs, inlets or universal: their texture over the material's colour map,
+            // tinted by the part's colour.
+            private string SurfacePropMaterial(PlacedPart part, int section)
+            {
+                byte[] image = RobloxContent.MaterialTexture(part.Material);
+                string texture = "surf_" + PartSurfaces.Name(section).ToLowerInvariant() + (image != null ? "_" + RobloxContent.MaterialName(part.Material).ToLowerInvariant() : "") + "_full";
+                string name = "m_" + texture.Substring("surf_".Length) + "_" + Hex(part.Color);
+                if (materials.Add(name))
+                {
+                    string vtf = Path.Combine(materialFolder, texture + ".vtf");
+                    if (!File.Exists(vtf))
+                        using (Picture picture = PartSurfaces.Texture(section, image, new float[] { 1, 1, 1 }, 1))
+                            VtfWriter.Write(picture, vtf, VtfWriter.Kind.Color, compress: true);
+                    var vmt = new StringBuilder("\"VertexLitGeneric\"\n{\n");
+                    vmt.Append("\t\"$basetexture\" \"").Append(materialDir).Append(texture).Append("\"\n");
+                    vmt.Append("\t\"$color2\" \"[").Append(F(part.Color[0])).Append(' ').Append(F(part.Color[1])).Append(' ').Append(F(part.Color[2])).Append("]\"\n");
+                    vmt.Append("\t\"$surfaceprop\" \"").Append(SurfaceProp(part.Material)).Append("\"\n");
+                    vmt.Append(AmbientGlow);
+                    File.WriteAllText(Path.Combine(materialFolder, name + ".vmt"), vmt.Append("}\n").ToString(), Encoding.ASCII);
+                    materialColors[name] = part.Color;
+                }
                 return name;
             }
 
@@ -1010,7 +1108,7 @@ namespace Rbx2Source.Export
                     vmt.Append(blend == "MASK" ? "\t\"$alphatest\" \"1\"\n" : "\t\"$translucent\" \"1\"\n");
                 if (part.DoubleSided)
                     vmt.Append("\t\"$nocull\" \"1\"\n");
-                vmt.Append(neon ? "\t\"$selfillum\" \"1\"\n" : AmbientGlow);
+                vmt.Append(neon ? "\t\"$selfillum\" \"1\"\n" : blend != null ? SeeThroughGlow : AmbientGlow);
                 File.WriteAllText(Path.Combine(materialFolder, name + ".vmt"), vmt.Append("}\n").ToString(), Encoding.ASCII);
                 return name;
             }
@@ -1061,7 +1159,7 @@ namespace Rbx2Source.Export
                 }
                 string Vmt(string extra) => "\"VertexLitGeneric\"\n{\n\t\"$basetexture\" \"" + materialDir + "palette\"\n\t\"$surfaceprop\" \"plastic\"\n" + extra + "}\n";
                 File.WriteAllText(Path.Combine(materialFolder, "palette.vmt"), Vmt(AmbientGlow), Encoding.ASCII);
-                File.WriteAllText(Path.Combine(materialFolder, "palette_alpha.vmt"), Vmt("\t\"$translucent\" \"1\"\n" + AmbientGlow), Encoding.ASCII);
+                File.WriteAllText(Path.Combine(materialFolder, "palette_alpha.vmt"), Vmt("\t\"$translucent\" \"1\"\n" + SeeThroughGlow), Encoding.ASCII);
                 File.WriteAllText(Path.Combine(materialFolder, "palette_neon.vmt"), Vmt("\t\"$selfillum\" \"1\"\n"), Encoding.ASCII);
             }
 
@@ -1109,6 +1207,8 @@ namespace Rbx2Source.Export
                 List<int[]> faces;
                 float[] scale, offset = part.Offset;
                 Func<int, string> materialOf;
+                // Block and wedge faces showing studs: their first triangle, face, atlas section, first vertex and corner count.
+                var surfaced = new Dictionary<int, (int Face, int Section, int Start, int Corners)>();
                 if (part.Shape == PartShape.Union)
                 {
                     CsgMesh mesh = await unions.GetAsync(part, cancellation).ConfigureAwait(false);
@@ -1164,9 +1264,12 @@ namespace Rbx2Source.Export
                         faces = new List<int[]>();
                         foreach (float[][] polygon in ModelFileBuilder.Polygons(part.Shape, 0, out _))
                         {
-                            float[] u = Subtract(polygon[1], polygon[0]), v = Subtract(polygon[2], polygon[0]);
-                            float[] n = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+                            float[] n = PolygonNormal(polygon);
                             int start = positions.Count;
+                            int face = PartSurfaces.Face(n);
+                            // Studs, inlets or universal on an opaque part (a see-through prop's opacity is in its textures).
+                            if (part.Surfaces != null && face >= 0 && part.Surfaces[face] >= 0 && part.Transparency <= 0)
+                                surfaced[faces.Count] = (face, part.Surfaces[face], start, polygon.Length);
                             foreach (float[] corner in polygon)
                             {
                                 positions.Add(corner);
@@ -1181,7 +1284,17 @@ namespace Rbx2Source.Export
                         : Palette(part.Color, 1 - part.Transparency, part.Material == PlacedPart.NeonMaterial);
                     if (Textured(part))
                         texcoords = BoxUvs(positions, normals, scale, offset);
-                    materialOf = face => material;
+                    var faceMaterials = Enumerable.Repeat(material, faces.Count).ToArray();
+                    foreach (var entry in surfaced)
+                    {
+                        var (face, section, start, corners) = entry.Value;
+                        for (int i = start; i < start + corners; i++)
+                            texcoords[i] = PartSurfaces.Uv(part, face, new[] { positions[i][0] * scale[0] + offset[0], positions[i][1] * scale[1] + offset[1],
+                                positions[i][2] * scale[2] + offset[2] });
+                        for (int f = entry.Key; f < entry.Key + corners - 2; f++)
+                            faceMaterials[f] = SurfacePropMaterial(part, section);
+                    }
+                    materialOf = face => faceMaterials[face];
                 }
 
                 bool mirrored = scale[0] * scale[1] * scale[2] < 0;
@@ -1288,7 +1401,7 @@ namespace Rbx2Source.Export
                     vmt.Append("\t\"$surfaceprop\" \"").Append(SurfaceProp(material)).Append("\"\n");
                     if (alpha < 255)
                         vmt.Append("\t\"$translucent\" \"1\"\n");
-                    vmt.Append(AmbientGlow);
+                    vmt.Append(alpha < 255 ? SeeThroughGlow : AmbientGlow);
                     File.WriteAllText(Path.Combine(materialFolder, name + ".vmt"), vmt.Append("}\n").ToString(), Encoding.ASCII);
                     materialColors[name] = color;
                 }
@@ -1819,24 +1932,38 @@ namespace Rbx2Source.Export
             // images can't be had). Roblox's front (-Z) is Source's +X side ("rt"), its left (-X) Source's +Y ("bk").
             private async Task<string> SkyAsync()
             {
-                RobloxInstance sky = contents.Lighting?.Children.FirstOrDefault(c => c.ClassName == "Sky");
-                var faces = new[] { ("rt", "Ft"), ("bk", "Lf"), ("lf", "Bk"), ("ft", "Rt"), ("up", "Up"), ("dn", "Dn") };
+                RobloxInstance sky = ModelFileBuilder.Sky(contents);
+                var faces = new[] { ("rt", "Ft", "Front"), ("bk", "Lf", "Left"), ("lf", "Bk", "Back"), ("ft", "Rt", "Right"), ("up", "Up", "Up"), ("dn", "Dn", "Down") };
                 var images = new Dictionary<string, byte[]>();
-                foreach (var (suffix, face) in faces)
+                bool own = sky != null;
+                foreach (var (suffix, face, side) in faces)
                 {
-                    byte[] image = sky == null ? RobloxContent.DefaultSky(face.ToLowerInvariant())
-                        : await ImageAsync(sky.Get<string>("Skybox" + face)).ConfigureAwait(false);
-                    if (image == null)
+                    // An empty face shows Roblox's default sky there, as in Roblox.
+                    string content = sky?.Content("Skybox" + side + "Content", "Skybox" + face);
+                    byte[] image = string.IsNullOrWhiteSpace(content) ? RobloxContent.DefaultSky(face.ToLowerInvariant())
+                        : await ImageAsync(content).ConfigureAwait(false);
+                    if (image == null && own)
                     {
-                        progress?.Report("The place's sky is incomplete; the map uses " + game.Name + "'s sky.");
-                        return game.Sky;
+                        // A face that can't be downloaded: Roblox's default sky instead of a mix of the two.
+                        progress?.Report("The place's sky could not be downloaded; the map uses Roblox's default sky.");
+                        sky = null;
+                        own = false;
+                        images.Clear();
+                        foreach (var (s2, f2, _) in faces)
+                            images[s2] = RobloxContent.DefaultSky(f2.ToLowerInvariant());
+                        break;
                     }
                     images[suffix] = image;
                 }
-                string name = sky == null ? "roporter_default" : "roporter_" + id;
+                if (images.Count < faces.Length || images.Values.Any(i => i == null))
+                {
+                    progress?.Report("The sky's images are missing; the map uses " + game.Name + "'s sky.");
+                    return game.Sky;
+                }
+                string name = own ? "roporter_" + id : "roporter_default";
                 string directory = Path.Combine(folder, "materials", "skybox");
                 Directory.CreateDirectory(directory);
-                foreach (var (suffix, _) in faces)
+                foreach (var (suffix, _, _) in faces)
                 {
                     using (Picture image = Picture.Load(images[suffix]))
                         VtfWriter.Write(image, Path.Combine(directory, name + suffix + ".vtf"), VtfWriter.Kind.Color,
@@ -1854,21 +1981,35 @@ namespace Rbx2Source.Export
             // projects them onto any shape; here they go on blocks (spawn pads, signs, road markings, a baseplate's grid).
             private async Task AddDecalsAsync(PlacedPart part)
             {
-                if (part.Shape != PartShape.Box)
-                    return;
                 foreach (RobloxInstance decal in ModelFileBuilder.Decals(part))
                 {
                     cancellation.ThrowIfCancellationRequested();
                     string material = await DecalMaterialAsync(decal).ConfigureAwait(false);
                     if (material == null)
                         continue;
-                    ModelFileBuilder.DecalGeometry(part, decal, 32, out List<float[]> positions, out List<float[]> uvs, out List<int[]> faces, out float[] normal);
+                    List<float[]> positions, uvs, normals;
+                    List<int[]> faces;
+                    if (part.Shape == PartShape.Box)
+                    {
+                        ModelFileBuilder.DecalGeometry(part, decal, 32, out positions, out uvs, out faces, out float[] normal);
+                        normals = positions.Select(p => normal).ToList();
+                    }
+                    else
+                    {
+                        // On another shape, its triangles facing the decal's way.
+                        var shape = await ModelFileBuilder.ShapeAsync(part, meshes, unions, cancellation).ConfigureAwait(false);
+                        if (shape == null)
+                            continue;
+                        ModelFileBuilder.ProjectedDecal(part, decal, shape.Value.Positions, shape.Value.Faces, shape.Value.Scale, shape.Value.Offset,
+                            out positions, out uvs, out faces, out normals);
+                        if (faces.Count == 0)
+                            continue;
+                    }
                     var piece = new Piece { Decal = true };
-                    double[] n = SourceNormal(part.CFrame, normal[0], normal[1], normal[2], new float[] { 1, 1, 1 });
                     for (int i = 0; i < positions.Count; i++)
                     {
                         piece.Points.Add(Source(part.CFrame, positions[i][0], positions[i][1], positions[i][2]));
-                        piece.Normals.Add(n);
+                        piece.Normals.Add(SourceNormal(part.CFrame, normals[i][0], normals[i][1], normals[i][2], new float[] { 1, 1, 1 }));
                         piece.Uvs.Add(uvs[i]);
                     }
                     foreach (int[] face in faces)
@@ -1884,7 +2025,7 @@ namespace Rbx2Source.Export
             // transparency is multiplied into the texture's own alpha: one texture per image and transparency.
             private async Task<string> DecalMaterialAsync(RobloxInstance decal)
             {
-                string content = decal.Get<string>("Texture") ?? decal.Get<string>("ColorMapContent");
+                string content = ModelFileBuilder.DecalContent(decal);
                 if (string.IsNullOrWhiteSpace(content))
                     return null;
                 int alpha = Byte(1 - (decal.Number("Transparency") ?? 0));
@@ -1926,7 +2067,7 @@ namespace Rbx2Source.Export
                         vmt.Append("\t\"$color2\" \"[").Append(F(tint[0])).Append(' ').Append(F(tint[1])).Append(' ').Append(F(tint[2])).Append("]\"\n");
                     if (texture.Alpha)
                         vmt.Append("\t\"$translucent\" \"1\"\n");
-                    vmt.Append(AmbientGlow);
+                    vmt.Append(texture.Alpha ? SeeThroughGlow : AmbientGlow);
                     File.WriteAllText(Path.Combine(materialFolder, material + ".vmt"), vmt.Append("}\n").ToString(), Encoding.ASCII);
                 }
                 return material;
@@ -2089,6 +2230,11 @@ namespace Rbx2Source.Export
                     string texel = F(side.TextureScale);
                     string u = (az >= ax && az >= ay ? "[1 0 0 0] " : ax >= ay ? "[0 1 0 0] " : "[1 0 0 0] ") + texel;
                     string v = (az >= ax && az >= ay ? "[0 -1 0 0] " : "[0 0 -1 0] ") + texel;
+                    if (side.U != null)
+                    {
+                        u = "[" + Precise(side.U) + " " + F(side.UShift) + "] " + texel;
+                        v = "[" + Precise(side.V) + " " + F(side.VShift) + "] " + texel;
+                    }
                     // A displacement's lightmap may be at most 125 luxels across.
                     int scale = side.Displacement != null ? Math.Max(terrainLuxel, (int)Math.Ceiling(side.Extent / 120))
                         : side.Extent > 8192 ? Math.Max(32, luxel) : luxel;
@@ -2111,5 +2257,7 @@ namespace Rbx2Source.Export
 
         private static string F(double value) => value.ToString("0.###", CultureInfo.InvariantCulture);
         private static string V(double[] v) => F(v[0]) + " " + F(v[1]) + " " + F(v[2]);
+        // A turned face's texture axis, precise enough that its texture doesn't drift far from the origin.
+        private static string Precise(double[] v) => string.Join(" ", v.Select(x => x.ToString("0.#######", CultureInfo.InvariantCulture)));
     }
 }

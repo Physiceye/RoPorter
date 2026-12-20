@@ -52,6 +52,8 @@
     <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.4" />
     <!-- Images (textures, icons, previews); Avalonia draws with the same library. -->
     <PackageReference Include="SkiaSharp" Version="4.151.1" />
+    <!-- Avalonia brings an older libSkiaSharp for Linux (3.119), which this SkiaSharp refuses to load: the matching one replaces it. -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="4.151.1" />
     <!-- Encrypts the settings file for the Windows user (Linux and macOS use a key in the user's config folder). -->
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.13" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />

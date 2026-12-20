@@ -104,7 +104,15 @@ namespace Rbx2Source.Export
         private const double InchesPerCentimetre = 0.3937, MetresPerInch = 0.0254;
         // Deadlock's neutral normal map and mask, for textures laid out for the hero's mesh instead of the avatar's.
         private const string FlatNormal = "models/heroes_staging/viper/materials/viper_body_vmat_g_tnormalroughness_53b47c48.vtex_c",
-            PlainMask = "materials/default/default_mask_tga_344101f8.vtex_c";
+            PlainMask = "materials/default/default_mask_tga_344101f8.vtex_c",
+            BlackMask = "materials/default/default_black_mask_tga_e7be3cc.vtex_c";
+        // Textures the hero's mesh uses for its own details, which the avatar must not get: the detail colour and its mask
+        // (Rem's stars), the transmissive colour and the glow mask. The plain mask is one channel, which the shader reads as
+        // red (1, 0, 0), so in a colour slot it painted the whole avatar red. Black turns them off.
+        private static readonly HashSet<string> OffTextures = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "g_tDetail", "g_tMasks1", "g_tNprTransmissiveColor", "g_tSelfIllumMask"
+        };
 
         // The heroes in hero select, by the names in the game's English text.
         public static List<DeadlockHero> Heroes(DeadlockInstall install)
@@ -513,7 +521,9 @@ namespace Rbx2Source.Export
                             string target = parameter.Value + "_c";
                             byte[] bytes = parameter.Key == "g_tColor" ? File.ReadAllBytes(texture)
                                 : target.StartsWith("materials/default/", StringComparison.Ordinal) ? null
-                                : Bytes(package, parameter.Key == "g_tNormalRoughness" ? FlatNormal : PlainMask);
+                                : parameter.Key == "g_tNormalRoughness" ? Bytes(package, FlatNormal)
+                                : OffTextures.Contains(parameter.Key) ? Bytes(package, BlackMask) ?? Bytes(package, PlainMask)
+                                : Bytes(package, PlainMask);
                             if (bytes != null)
                                 mod.AddFile(target, bytes);
                         }

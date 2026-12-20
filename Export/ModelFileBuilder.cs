@@ -37,6 +37,8 @@ namespace Rbx2Source.Export
         public byte[] UnionMesh;
         public float[] InitialSize;
         public bool UsePartColor = true;
+        // The surface type each face shows (PartSurfaces), by NormalId; null for none.
+        public int[] Surfaces;
 
         public const int NeonMaterial = 288;
         public bool Visible => Transparency < 0.999f;
@@ -160,7 +162,7 @@ namespace Rbx2Source.Export
             if (instance.ClassName.EndsWith("Operation", StringComparison.Ordinal))
             {
                 part.Shape = PartShape.Union;
-                part.UnionAsset = RobloxModelFile.ParseId(instance.Get<string>("AssetId"));
+                part.UnionAsset = RobloxModelFile.ParseId(instance.Content("Content", "AssetId"));
                 part.UnionMesh = instance.Binary.TryGetValue("MeshData", out byte[] mesh) && mesh.Length > 0 ? mesh : null;
                 part.InitialSize = instance.Get<float[]>("InitialSize") ?? size;
                 part.UsePartColor = !(instance.Properties.TryGetValue("UsePartColor", out object own) && own is bool shown && !shown);
@@ -172,8 +174,8 @@ namespace Rbx2Source.Export
             if (instance.ClassName == "MeshPart")
             {
                 part.Shape = PartShape.Mesh;
-                part.MeshId = RobloxModelFile.ParseId(instance.Get<string>("MeshId") ?? instance.Get<string>("MeshContent"));
-                part.TextureId = RobloxModelFile.ParseId(instance.Get<string>("TextureID") ?? instance.Get<string>("TextureContent"));
+                part.MeshId = RobloxModelFile.ParseId(instance.Content("MeshContent", "MeshId"));
+                part.TextureId = RobloxModelFile.ParseId(instance.Content("TextureContent", "TextureID"));
                 // A MeshPart's mesh is stretched to its size, and its colour shows through the texture's transparent parts.
                 part.FitToSize = part.Overlay = true;
                 if (!part.MeshId.HasValue)
@@ -189,8 +191,8 @@ namespace Rbx2Source.Export
                 {
                     // A file mesh keeps its own size, times the SpecialMesh's scale.
                     part.Shape = PartShape.Mesh;
-                    part.MeshId = RobloxModelFile.ParseId(special.Get<string>("MeshId"));
-                    part.TextureId = RobloxModelFile.ParseId(special.Get<string>("TextureId"));
+                    part.MeshId = RobloxModelFile.ParseId(special.Content("MeshContent", "MeshId"));
+                    part.TextureId = RobloxModelFile.ParseId(special.Content("TextureContent", "TextureId"));
                     part.Scale = meshScale;
                     if (!part.MeshId.HasValue)
                         return null;
@@ -225,9 +227,11 @@ namespace Rbx2Source.Export
             }
             if (surface != null)
             {
-                part.TextureId = RobloxModelFile.ParseId(surface.Get<string>("ColorMap") ?? surface.Get<string>("ColorMapContent")) ?? part.TextureId;
+                part.TextureId = RobloxModelFile.ParseId(surface.Content("ColorMapContent", "ColorMap")) ?? part.TextureId;
                 part.Overlay = true;
             }
+            else if (special == null && instance.ClassName != "MeshPart")
+                part.Surfaces = PartSurfaces.Read(instance, part.Shape, part.Material);
             return part;
         }
 
@@ -306,20 +310,53 @@ namespace Rbx2Source.Export
                 else
                     material = Material(model, texture, texture != null && !part.Overlay ? new float[] { 1, 1, 1 } : part.Color, 1 - part.Transparency,
                         texture != null && part.Overlay, part.DoubleSided);
+                if (texture == null && part.Surfaces != null)
+                {
+                    // Faces showing studs, inlets or universal get their own material, in studs from each face's corner.
+                    var plain = new List<int[]>();
+                    foreach (var side in faces.GroupBy(face => PartSurfaces.Face(normals[face[0]])))
+                    {
+                        int section = side.Key >= 0 ? part.Surfaces[side.Key] : -1;
+                        if (section < 0)
+                        {
+                            plain.AddRange(side);
+                            continue;
+                        }
+                        List<float[]> uvs = positions.Select(p => PartSurfaces.Uv(part, side.Key,
+                            new[] { p[0] * scale[0] + offset[0], p[1] * scale[1] + offset[1], p[2] * scale[2] + offset[2] })).ToList();
+                        Place(model, part.CFrame, scale, offset, positions, normals, uvs, side.ToList(), SurfaceMaterial(model, part, section, localTextures));
+                    }
+                    faces = plain;
+                }
                 Place(model, part.CFrame, scale, offset, positions, normals, texcoords, faces, material);
             }
             // Decals and Textures, also on invisible parts (a sign can be just its decal).
             int decals = 0;
             var decalImages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (PlacedPart part in contents.Parts.Where(p => p.Shape == PartShape.Box))
+            foreach (PlacedPart part in contents.Parts)
                 foreach (RobloxInstance decal in Decals(part))
                 {
                     cancellation.ThrowIfCancellationRequested();
                     string material = await DecalMaterialAsync(model, decal, decalImages, download, textures, localTextures, progress, cancellation).ConfigureAwait(false);
                     if (material == null)
                         continue;
-                    DecalGeometry(part, decal, float.MaxValue, out List<float[]> positions, out List<float[]> uvs, out List<int[]> faces, out float[] normal);
-                    Place(model, part.CFrame, new float[] { 1, 1, 1 }, new float[3], positions, positions.Select(p => normal).ToList(), uvs, faces, material);
+                    List<float[]> positions, uvs, normals;
+                    List<int[]> faces;
+                    if (part.Shape == PartShape.Box)
+                    {
+                        DecalGeometry(part, decal, float.MaxValue, out positions, out uvs, out faces, out float[] normal);
+                        normals = positions.Select(p => normal).ToList();
+                    }
+                    else
+                    {
+                        var shape = await ShapeAsync(part, meshes, unions, cancellation).ConfigureAwait(false);
+                        if (shape == null)
+                            continue;
+                        ProjectedDecal(part, decal, shape.Value.Positions, shape.Value.Faces, shape.Value.Scale, shape.Value.Offset, out positions, out uvs, out faces, out normals);
+                        if (faces.Count == 0)
+                            continue;
+                    }
+                    Place(model, part.CFrame, new float[] { 1, 1, 1 }, new float[3], positions, normals, uvs, faces, material);
                     decals++;
                 }
             if (decals > 0)
@@ -348,12 +385,30 @@ namespace Rbx2Source.Export
             return name;
         }
 
+        // A face showing studs, inlets or universal: its section of Roblox's surface atlas baked with the part's colour and
+        // material.
+        private static string SurfaceMaterial(WavefrontModel model, PlacedPart part, int section, Dictionary<string, byte[]> localTextures)
+        {
+            int Byte(float value) => (int)Math.Round(Math.Max(0, Math.Min(1, value)) * 255);
+            string roblox = RobloxContent.HasMaterialTexture(part.Material) ? RobloxContent.MaterialName(part.Material) : "Plastic";
+            string hex = Byte(part.Color[0]).ToString("X2") + Byte(part.Color[1]).ToString("X2") + Byte(part.Color[2]).ToString("X2");
+            string key = "__surface_" + PartSurfaces.Name(section) + "_" + roblox + "_" + hex + "__";
+            if (!localTextures.ContainsKey(key))
+                using (Picture texture = PartSurfaces.Texture(section, RobloxContent.MaterialTexture(part.Material), part.Color, 1))
+                    localTextures[key] = texture.Encode(PictureFormat.Jpeg, 90);
+            float opacity = 1 - part.Transparency;
+            string name = PartSurfaces.Name(section) + "_" + roblox + "_" + hex + (opacity < 1 ? "_A" + Byte(opacity).ToString("X2") : "") + (part.DoubleSided ? "_2" : "");
+            if (!model.Materials.ContainsKey(name))
+                model.Materials[name] = new ObjMaterial { Name = name, Diffuse = (float[])part.Color.Clone(), Opacity = opacity, Texture = key, DoubleSided = part.DoubleSided };
+            return name;
+        }
+
         // A decal's material: its image (tinted by its Color3), see-through where the image is and by its Transparency.
         private static async Task<string> DecalMaterialAsync(WavefrontModel model, RobloxInstance decal, Dictionary<string, string> images,
             Func<long, CancellationToken, Task<byte[]>> download, Dictionary<long, string> textures, Dictionary<string, byte[]> localTextures,
             IProgress<string> progress, CancellationToken cancellation)
         {
-            string content = (decal.Get<string>("Texture") ?? decal.Get<string>("ColorMapContent"))?.Trim();
+            string content = DecalContent(decal)?.Trim();
             if (string.IsNullOrEmpty(content))
                 return null;
             float[] tint = decal.Get<float[]>("Color3") ?? new float[] { 1, 1, 1 };
@@ -383,6 +438,39 @@ namespace Rbx2Source.Export
             if (!model.Materials.ContainsKey(name))
                 model.Materials[name] = new ObjMaterial { Name = name, Opacity = opacity, Texture = key, AlphaModeGiven = true };
             return name;
+        }
+
+        // The place's own Sky (Lighting's first), the image for each face by the property's name.
+        internal static RobloxInstance Sky(ModelContents contents) => contents.Lighting?.Children.FirstOrDefault(c => c.ClassName == "Sky");
+
+        // Saves the images of a place's own Sky (not Roblox's default sky) into a folder, one file per face named after it
+        // (Front, Back, Left, Right, Up, Down), as a skybox for the model's scene.
+        public static async Task WriteSkyAsync(ModelContents contents, string folder, Func<long, CancellationToken, Task<byte[]>> download,
+            IProgress<string> progress, CancellationToken cancellation)
+        {
+            RobloxInstance sky = Sky(contents);
+            if (sky == null)
+                return;
+            var textures = new Dictionary<long, string>();
+            var images = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+            int written = 0;
+            foreach (var (side, legacy) in new[] { ("Front", "Ft"), ("Back", "Bk"), ("Left", "Lf"), ("Right", "Rt"), ("Up", "Up"), ("Down", "Dn") })
+            {
+                string content = sky.Content("Skybox" + side + "Content", "Skybox" + legacy);
+                if (string.IsNullOrWhiteSpace(content))
+                    continue;
+                byte[] image = await ImageAsync(content, download, textures, images, progress, cancellation).ConfigureAwait(false);
+                if (image == null)
+                {
+                    progress?.Report("The sky's " + side.ToLowerInvariant() + " image could not be downloaded.");
+                    continue;
+                }
+                Directory.CreateDirectory(folder);
+                File.WriteAllBytes(Path.Combine(folder, "Sky" + side + (image[0] == 137 ? ".png" : ".jpg")), image);
+                written++;
+            }
+            if (written > 0)
+                progress?.Report("Sky: " + written + " image" + (written == 1 ? "" : "s") + " in the Sky folder (a skybox for your scene).");
         }
 
         // A union's mesh is made at its InitialSize; the union stretches it to its size.
@@ -582,7 +670,7 @@ namespace Rbx2Source.Export
                 if (!IsImage(image) && image.Length >= 8)
                 {
                     long? decal = RobloxModelFile.ReadInstances(image).SelectMany(root => new[] { root }.Concat(root.Descendants()))
-                        .Select(instance => RobloxModelFile.ParseId(instance.Get<string>("Texture"))).FirstOrDefault(found => found.HasValue);
+                        .Select(instance => RobloxModelFile.ParseId(instance.Content("TextureContent", "Texture"))).FirstOrDefault(found => found.HasValue);
                     if (decal.HasValue && decal.Value != id)
                         image = await download(decal.Value, cancellation).ConfigureAwait(false);
                 }
@@ -715,13 +803,16 @@ namespace Rbx2Source.Export
             }
         }
 
+        // A Decal's or Texture's image.
+        internal static string DecalContent(RobloxInstance decal) => decal.Content("TextureContent", "Texture", "ColorMapContent");
+
         // A part's Decals and Textures (an image on one of its faces).
         internal static IEnumerable<RobloxInstance> Decals(PlacedPart part) =>
             part.Instance.Children.Where(c => (c.ClassName == "Decal" || c.ClassName == "Texture") && (c.Number("Transparency") ?? 0) < 0.999f);
 
         // NormalId: Right, Top, Back, Left, Bottom, Front. Each face's outward direction, and the image's right and downward
         // directions on it as seen from outside (a face's down × right is its normal).
-        private static readonly float[][][] FaceAxes =
+        internal static readonly float[][][] FaceAxes =
         {
             new[] { new float[] { 1, 0, 0 }, new float[] { 0, 0, -1 }, new float[] { 0, -1, 0 } },
             new[] { new float[] { 0, 1, 0 }, new float[] { 1, 0, 0 }, new float[] { 0, 0, 1 } },
@@ -768,6 +859,90 @@ namespace Rbx2Source.Export
                     faces.Add(new[] { topLeft, bottomLeft, bottomRight });
                     faces.Add(new[] { topLeft, bottomRight, topRight });
                 }
+        }
+
+        // A part's triangles (its own vertices, with the scale and offset that place them in the part): a MeshPart's or union's
+        // mesh (null when it can't be had), or a primitive's shape.
+        internal static async Task<(List<float[]> Positions, List<int[]> Faces, float[] Scale, float[] Offset)?> ShapeAsync(PlacedPart part, MeshCache meshes,
+            UnionCache unions, CancellationToken cancellation)
+        {
+            if (part.Shape == PartShape.Union)
+            {
+                CsgMesh union = await unions.GetAsync(part, cancellation).ConfigureAwait(false);
+                return union == null ? null : ((List<float[]>, List<int[]>, float[], float[])?)(union.Positions, union.Faces, UnionScale(part), new float[3]);
+            }
+            if (part.Shape != PartShape.Mesh)
+            {
+                BuildPrimitive(part.Shape, out List<float[]> points, out _, out _, out List<int[]> triangles);
+                return (points, triangles, part.Scale, part.Offset);
+            }
+            RobloxMesh mesh = part.MeshId.HasValue ? await meshes.GetAsync(part.MeshId.Value, cancellation).ConfigureAwait(false) : null;
+            if (mesh == null)
+                return null;
+            float[] scale = part.Scale, offset = part.Offset;
+            if (part.FitToSize)
+                FitToSize(mesh, part.Size, out scale, out offset);
+            return (mesh.Positions, mesh.Faces, scale, offset);
+        }
+
+        // A Decal or Texture on a MeshPart, union, ball, cylinder or wedge: Roblox projects it straight along its face's direction onto the
+        // triangles that face that way, the image spread over the part's face as on a block. They are copied in the part's
+        // space (studs), lifted a hair along their normals.
+        internal static void ProjectedDecal(PlacedPart part, RobloxInstance decal, List<float[]> meshPositions, List<int[]> meshFaces, float[] scale, float[] offset,
+            out List<float[]> positions, out List<float[]> uvs, out List<int[]> faces, out List<float[]> normals)
+        {
+            int face = Math.Max(0, Math.Min(5, decal.Enum("Face") ?? 5));
+            float[] direction = FaceAxes[face][0];
+            const float lift = 0.02f;
+            positions = new List<float[]>();
+            uvs = new List<float[]>();
+            faces = new List<int[]>();
+            normals = new List<float[]>();
+            bool mirrored = scale[0] * scale[1] * scale[2] < 0;
+            float[] At(int index)
+            {
+                float[] p = meshPositions[index];
+                return new[] { p[0] * scale[0] + offset[0], p[1] * scale[1] + offset[1], p[2] * scale[2] + offset[2] };
+            }
+            foreach (int[] triangle in meshFaces)
+            {
+                float[] a = At(triangle[0]), b = At(triangle[1]), c = At(triangle[2]);
+                if (mirrored)
+                    (b, c) = (c, b);
+                float[] u = { b[0] - a[0], b[1] - a[1], b[2] - a[2] }, v = { c[0] - a[0], c[1] - a[1], c[2] - a[2] };
+                float[] n = { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+                float length = (float)Math.Sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+                if (length < 1e-9f)
+                    continue;
+                n = new[] { n[0] / length, n[1] / length, n[2] / length };
+                if (n[0] * direction[0] + n[1] * direction[1] + n[2] * direction[2] < 0.1f)
+                    continue;
+                int start = positions.Count;
+                foreach (float[] corner in new[] { a, b, c })
+                {
+                    float[] lifted = { corner[0] + n[0] * lift, corner[1] + n[1] * lift, corner[2] + n[2] * lift };
+                    positions.Add(lifted);
+                    normals.Add(n);
+                    uvs.Add(DecalUv(part, decal, face, lifted));
+                }
+                faces.Add(new[] { start, start + 1, start + 2 });
+            }
+        }
+
+        // A Decal's texture coordinate (from the bottom left) for a point in its part's space: across the face from its top
+        // left as seen from outside, the image stretched over the face, or a Texture's repeated every StudsPerTile.
+        private static float[] DecalUv(PlacedPart part, RobloxInstance decal, int face, float[] point)
+        {
+            float[][] axes = FaceAxes[face];
+            float[] right = axes[1], down = axes[2];
+            float Extent(float[] axis) => Math.Abs(axis[0]) * part.Size[0] + Math.Abs(axis[1]) * part.Size[1] + Math.Abs(axis[2]) * part.Size[2];
+            float Dot(float[] axis) => axis[0] * point[0] + axis[1] * point[1] + axis[2] * point[2];
+            float width = Extent(right), height = Extent(down);
+            float s = Dot(right) + width / 2, t = Dot(down) + height / 2;
+            bool tiled = decal.ClassName == "Texture";
+            float perU = tiled ? Math.Max(0.01f, decal.Number("StudsPerTileU") ?? 2) : width, perV = tiled ? Math.Max(0.01f, decal.Number("StudsPerTileV") ?? 2) : height;
+            float offsetU = tiled ? decal.Number("OffsetStudsU") ?? 0 : 0, offsetV = tiled ? decal.Number("OffsetStudsV") ?? 0 : 0;
+            return new[] { (s + offsetU) / perU, 1 - (t + offsetV) / perV };
         }
 
         // A primitive's flat faces as convex polygons in the unit shape (-0.5..0.5 on every axis), each counter-clockwise seen

@@ -1617,6 +1617,12 @@ namespace Rbx2Source.Export
                     double distance = DistanceToBox(point, groups[g].Bounds) / height;
                     cost[g, a] = 3 * distance + (accessory.Layered ? 1 - groups[g].Hug : 0.5 * groups[g].Hug);
                     meshMatch[g, a] = accessory.Mesh != null && SkinTransfer.Match(model, groupTriangles, accessory.Mesh) != null;
+                    // Two rigid accessories near the same spot (a bow tie at the neck, a plush held at the chest) are about as
+                    // close to either attachment point, so position alone could swap them, and each bodygroup got the other's
+                    // name. The shape of the item's own mesh (its proportions, which don't depend on how it is scaled) tells
+                    // them apart.
+                    if (!accessory.Layered && !meshMatch[g, a] && Proportions(accessory.Mesh) is double[] shape)
+                        cost[g, a] += ShapeMismatch(Proportions(groups[g].Bounds), shape);
                 }
                 for (int d = 0; d < groups.Count; d++)
                     cost[g, accessories.Count + d] = Unmatched;
@@ -1630,6 +1636,11 @@ namespace Rbx2Source.Export
                 for (int g = 0; g < groups.Count; g++)
                     if (!meshMatch[g, a] && (identified || Enumerable.Range(0, accessories.Count).Any(other => meshMatch[g, other])))
                         cost[g, a] += MeshMismatch;
+                    // A group the accessory's own mesh matched is always that accessory, however far its attachment point
+                    // seems (an R6 limb's box is only estimated, so a glove on the shoulder attachment looks far from the
+                    // hand): the cost stays below Unmatched, in the same order, so mirrored meshes still go by position.
+                    else if (meshMatch[g, a])
+                        cost[g, a] = 0.9 * Unmatched * cost[g, a] / (1 + cost[g, a]);
             }
             int[] assignment = AccessoryInfo.Assign(cost);
             for (int g = 0; g < groups.Count; g++)
@@ -1650,6 +1661,38 @@ namespace Rbx2Source.Export
                     Notes.Add(groups[g].Name + " matched no worn accessory; weighted from its shape.");
                 }
             }
+        }
+
+        // A box's sides relative to its longest one, longest first ({ 1, middle, shortest }), or null when it is empty or flat.
+        private static double[] Proportions(PartBounds box)
+        {
+            if (box == null || box.IsEmpty)
+                return null;
+            double[] sides = Enumerable.Range(0, 3).Select(box.Size).OrderByDescending(size => size).ToArray();
+            return sides[0] <= 1e-6 ? null : sides.Select(size => Math.Max(size / sides[0], 0.02)).ToArray();
+        }
+
+        // The proportions of the mesh's drawn vertices, or null without a mesh.
+        private static double[] Proportions(RobloxMesh mesh)
+        {
+            if (mesh == null || mesh.Faces.Count == 0)
+                return null;
+            var box = new PartBounds();
+            foreach (int vertex in mesh.Faces.SelectMany(face => face).Distinct())
+                if (vertex >= 0 && vertex < mesh.Positions.Count)
+                    box.Add(mesh.Positions[vertex]);
+            return Proportions(box);
+        }
+
+        // How differently shaped two boxes are (0 when alike), kept small beside the distance to the attachment point.
+        private static double ShapeMismatch(double[] group, double[] mesh)
+        {
+            if (group == null || mesh == null)
+                return 0;
+            double sum = 0;
+            for (int i = 1; i < 3; i++)
+                sum += Math.Pow(Math.Log(group[i] / mesh[i]), 2);
+            return Math.Min(0.15 * sum, 0.3);
         }
 
         // Averages weights across each vertex's mesh neighbours, so clothing bends smoothly over joints instead of
@@ -2003,7 +2046,7 @@ namespace Rbx2Source.Export
         }
 
         // Row-major rotation turning unit vector a onto unit vector b (Rodrigues' formula).
-        private static double[] RotationBetween(double[] a, double[] b)
+        internal static double[] RotationBetween(double[] a, double[] b)
         {
             double[] axis = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
             double sin = Math.Sqrt(Dot(axis, axis)), cos = Dot(a, b);

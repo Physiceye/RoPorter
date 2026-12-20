@@ -77,7 +77,8 @@ namespace Rbx2Source.Export
             string folder, string name, GarrysModInstall install, IProgress<string> progress, CancellationToken cancellation, string playerName = null,
             string itemLabel = null, string itemType = null, ISet<string> gearGroups = null, SfmInstall sfm = null, string playerCategory = null,
             IReadOnlyDictionary<string, string> accessoryGroups = null, L4d2Install l4d2 = null, L4d2Survivor survivor = null,
-            byte[] headshot = null, byte[] bodyShot = null, Tf2Install tf2 = null, Tf2Class tf2Class = null, bool hands = true, bool npcs = false)
+            byte[] headshot = null, byte[] bodyShot = null, Tf2Install tf2 = null, Tf2Class tf2Class = null, bool hands = true, bool npcs = false,
+            CssInstall css = null, CssCharacter cssCharacter = null)
         {
             // Source Filmmaker gets the same model without the Garry's Mod parts (its player animations, first-person arms,
             // Lua, spawn menu and addon.json), compiled with SFM's studiomdl. Its models and materials folders go into SFM's
@@ -91,9 +92,12 @@ namespace Rbx2Source.Export
                 throw new InvalidDataException("A Left 4 Dead 2 export replaces a survivor: choose the survivor.");
             if (tf2 != null && rig != null && tf2Class == null)
                 throw new InvalidDataException("A Team Fortress 2 export replaces a class: choose the class.");
-            ValvePlayer valve = rig != null ? l4d2 != null ? l4d2.Survivor(survivor) : tf2 != null ? tf2.Player(tf2Class) : install.Player : null;
+            if (css != null && rig != null && cssCharacter == null)
+                throw new InvalidDataException("A Counter-Strike: Source export replaces a player model: choose the model.");
+            ValvePlayer valve = rig != null ? l4d2 != null ? l4d2.Survivor(survivor) : tf2 != null ? tf2.Player(tf2Class)
+                : css != null ? css.Player(cssCharacter) : install.Player : null;
             bool player = rig != null;
-            bool replacement = (l4d2 != null || tf2 != null) && player;
+            bool replacement = (l4d2 != null || tf2 != null || css != null) && player;
             // Held gear goes in its own optional bodygroup instead of the body (and the first-person arms), and every other worn
             // accessory gets its own bodygroup, shown by default, so players can toggle it. Accessories sharing a name (one
             // outfit's pieces) toggle as one. A Source model holds at most 32 body parts; accessories past that stay in the body.
@@ -174,18 +178,20 @@ namespace Rbx2Source.Export
                 }).ToList()), Encoding.ASCII);
             }
 
-            string modelName = l4d2 != null && player ? survivor.Model : tf2 != null && player ? tf2Class.Model : sfm != null ? (player ? "roporter/" : "roporter/items/") + id + ".mdl"
+            string modelName = l4d2 != null && player ? survivor.Model : tf2 != null && player ? tf2Class.Model : css != null && player ? cssCharacter.Model : sfm != null ? (player ? "roporter/" : "roporter/items/") + id + ".mdl"
                 : player ? "player/roporter/" + id + ".mdl" : "roporter/items/" + id + ".mdl";
             // Garry's Mod's playermodels take its player animations; a survivor or class takes the same animation models as the original.
             IEnumerable<string> includes = replacement
                 ? valve.IncludeModels.Select(p => Regex.Replace(p.Replace('\\', '/'), "^models/", "", RegexOptions.IgnoreCase))
                 : sfm == null ? new[] { "m_anm.mdl" } : null;
-            // Team Fortress 2's hit groups (the head's takes headshots), sized to the avatar.
-            string hitboxes = tf2 != null && player ? Hitboxes(bones, model, scene, units, boneOf, rig, valve) : null;
+            // Team Fortress 2's and Counter-Strike: Source's hit groups (the head's takes headshots), sized to the avatar.
+            string hitboxes = (tf2 != null || css != null) && player ? Hitboxes(bones, model, scene, units, boneOf, rig, valve) : null;
+            // Where carried items hang (a survivor's holstered pistol, the primary on the back...), outside the avatar's body.
+            Dictionary<string, double[]> worn = player ? WornAttachments(bones, model, scene, units, boneOf, rig, valve) : null;
             // Items for the games' maps are static props (Hammer's prop_static takes only those); Garry's Mod still spawns them
             // as physics props. Source Filmmaker's stay movable.
             string ModelQc(string mdl) => Qc(mdl, materialDir, bones, rig, valve, player, scene, units, flexes, hasGear, sfm == null,
-                accessorySmds.Select(a => (a.Name, a.File)).ToList(), includes, hitboxes, staticProp: !player && sfm == null);
+                accessorySmds.Select(a => (a.Name, a.File)).ToList(), includes, hitboxes, staticProp: !player && sfm == null, worn: worn);
             File.WriteAllText(Path.Combine(src, "model.qc"), ModelQc(modelName), Encoding.ASCII);
             if (sfm != null)
             {
@@ -200,20 +206,30 @@ namespace Rbx2Source.Export
             // and arm warmers left out would leave holes and floating hands in first person.
             bool InArms(ObjTriangle triangle) => IsBody(triangle) || rig.LayeredGroups.Contains(triangle.Group) &&
                 (gearGroups == null || !gearGroups.Contains(triangle.Group));
-            if ((tf2 != null || l4d2 != null) && !player)
+            if ((tf2 != null || l4d2 != null || css != null) && !player)
             {
                 // A prop for the game's maps: compiled with the game's own studiomdl, its models and materials folders ready to
                 // copy into the game.
-                string gameName = tf2 != null ? "Team Fortress 2" : "Left 4 Dead 2";
+                string gameName = tf2 != null ? "Team Fortress 2" : css != null ? "Counter-Strike: Source" : "Left 4 Dead 2";
                 progress?.Report("Compiling a static prop with " + gameName + "'s studiomdl...");
                 if (tf2 != null)
                     Compile(tf2.StudioMdl, tf2.Content.ToList(), "440", folder, Path.Combine(src, "model.qc"), modelName, progress, cancellation);
+                else if (css != null)
+                    Compile(css.Compiler, css.Content.ToList(), "240", folder, Path.Combine(src, "model.qc"), modelName, progress, cancellation);
                 else
                     Compile(l4d2.StudioMdl, l4d2.Content.ToList(), "550", folder, Path.Combine(src, "model.qc"), modelName, progress, cancellation);
                 progress?.Report("Copy the export's models and materials folders into " + (tf2 != null
                     ? "Team Fortress 2's tf\\custom\\" + id + " folder"
+                    : css != null ? "Counter-Strike: Source's cstrike\\custom\\" + id + " folder"
                     : "Left 4 Dead 2's left4dead2 folder") + ", then place models/" + modelName + " in Hammer as a prop_static (or prop_physics).");
                 return Path.Combine("models", modelName.Replace('/', Path.DirectorySeparatorChar));
+            }
+            if (css != null)
+            {
+                progress?.Report("Compiling " + cssCharacter.Name + "'s replacement with " + (css.Compiler == css.StudioMdl ? "Counter-Strike: Source's" : "a Source 2013") + " studiomdl...");
+                Compile(css.Compiler, css.Content.ToList(), "240", folder, Path.Combine(src, "model.qc"), modelName, progress, cancellation);
+                progress?.Report("Counter-Strike: Source's first-person hands are part of each weapon's model, so they stay the game's.");
+                return PackCounterStrikeSource(css, folder, id, cssCharacter, progress);
             }
             if (tf2 != null)
             {
@@ -233,6 +249,10 @@ namespace Rbx2Source.Export
                     File.WriteAllText(Path.Combine(src, "arms.smd"), RenameBones(classArms, ArmBone), Encoding.ASCII);
                     var armsQc = new StringBuilder("// Generated by RoPorter\n$modelname \"" + tf2Class.ArmsModel + "\"\n$model \"arms\" \"arms.smd\"\n" +
                         "$cdmaterials \"" + materialDir + "\"\n");
+                    // Every bone of the class's arms is kept, weighted or not (a wrist with no vertices of its own still turns the
+                    // hand in its animations).
+                    foreach (ValvePlayer.Bone bone in viewModel.Bones)
+                        armsQc.Append("$bonemerge \"").Append(ArmBone(bone.Name)).Append("\"\n");
                     foreach (ValvePlayer.Attachment attachment in viewModel.Attachments)
                         armsQc.Append(AttachmentLine(attachment.Name, ArmBone(attachment.Bone), Matrix.Scale(attachment.Position, scene.Scale), attachment.Rotation));
                     armsQc.Append("$sequence \"idle\" \"arms.smd\" fps 30\n");
@@ -326,13 +346,15 @@ namespace Rbx2Source.Export
             }
 
             // NPCs can't use the playermodel's player animations, so they get the same model on Half-Life 2's citizen animations.
+            // It also takes the player animations (after the citizen's, which NPCs look up first): playermodel selectors that
+            // list every model offered it as a playermodel, which then stood in a T-pose (issue #53).
             string npcModel = null;
             if (npcs)
             {
                 string npcName = "roporter/npc/" + id + ".mdl";
                 File.WriteAllText(Path.Combine(src, "npc.qc"), Qc(npcName, materialDir, bones, rig, valve, player, scene, units, flexes, hasGear, true,
                     accessorySmds.Select(a => (a.Name, a.File)).ToList(),
-                    new[] { "humans/male_shared.mdl", "humans/male_ss.mdl", "humans/male_gestures.mdl", "humans/male_postures.mdl" }), Encoding.ASCII);
+                    new[] { "humans/male_shared.mdl", "humans/male_ss.mdl", "humans/male_gestures.mdl", "humans/male_postures.mdl", "m_anm.mdl" }), Encoding.ASCII);
                 progress?.Report("Compiling the NPC model...");
                 try
                 {
@@ -421,21 +443,13 @@ namespace Rbx2Source.Export
                 "end )\n", new UTF8Encoding(false));
         }
 
-        // First-person arm radius as a share of Valve's shoulder-to-wrist length (about 2 units on a 23-unit citizen arm).
-        private const double ArmRadius = 0.085;
-
-        // R6 blocks in first person: the corner radius as a share of the arm's length. Thicker than ArmRadius so the block still
-        // reads as one, but not by much: at 0.18 the two blocks filled most of the view with the fists up.
-        private const double BlockArmRadius = 0.11;
-        // An R6 first-person block: how far it reaches past the wrist (units), and its length as a share of the forearm's.
-        private const double BlockPastWrist = 2, BlockLength = 1.1;
-
         private static string LuaString(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "") + "\"";
 
 
         // First-person arms: Spine4 with the clavicle, arm, hand and finger bones (like Valve's c_arms models) and the triangles
         // those bones mainly carry. Garry's Mod bonemerges the arms onto each weapon's viewmodel by bone name, so every bone
-        // takes the viewmodel's position; each arm segment is scaled to Valve's so its pieces meet at the viewmodel's joints.
+        // takes the viewmodel's position. The arms keep the avatar's own size and shape (as on the player model): nothing is
+        // stretched, thinned or shortened.
         private static string ArmsSmd(List<Bone> bones, WavefrontModel model, ExportScene scene, double units, int[] boneOf, ValvePlayer valve,
             Dictionary<string, string> materials, Func<ObjTriangle, bool> include, out int triangles, CancellationToken cancellation, ValvePlayer viewModel = null)
         {
@@ -450,218 +464,21 @@ namespace Rbx2Source.Export
             for (int k = 0; k < keep.Count; k++)
                 map[keep[k]] = k;
 
-            // Each segment is fitted to Valve's own: the upper arm about the shoulder to Valve's upper arm, then the forearm, hand
-            // and fingers from the fitted elbow to Valve's forearm. Fitting the arm as a whole put a long Roblox forearm past
-            // the viewmodel's wrist, so the hands reached further up the screen than Valve's.
-            var pivot = new Dictionary<char, double[]>();
-            var elbow = new Dictionary<char, double[]>();
-            var fittedElbow = new Dictionary<char, double[]>();
-            var upperScale = new Dictionary<char, double>();
-            var foreScale = new Dictionary<char, double>();
-            foreach (char side in new[] { 'L', 'R' })
-            {
-                double[] Ours(string bone) => bones.First(b => b.Name == Prefix + side + "_" + bone).Position;
-                double[] Valve(string bone) => valve.Find(Prefix + side + "_" + bone).WorldPosition;
-                double ourUpper = Matrix.Length(Matrix.Subtract(Ours("Forearm"), Ours("UpperArm"))), ourFore = Matrix.Length(Matrix.Subtract(Ours("Hand"), Ours("Forearm")));
-                double valveUpper = Matrix.Length(Matrix.Subtract(Valve("Forearm"), Valve("UpperArm"))), valveFore = Matrix.Length(Matrix.Subtract(Valve("Hand"), Valve("Forearm")));
-                pivot[side] = Ours("UpperArm");
-                elbow[side] = Ours("Forearm");
-                // A segment with no length (a joint the rig could not place) takes the whole arm's scale.
-                double whole = ourUpper + ourFore > 1e-6 ? (valveUpper + valveFore) / (ourUpper + ourFore) : 1;
-                upperScale[side] = ourUpper > 1e-6 ? valveUpper / ourUpper : whole;
-                foreScale[side] = ourFore > 1e-6 ? valveFore / ourFore : whole;
-                fittedElbow[side] = Matrix.Add(pivot[side], Matrix.Scale(Matrix.Subtract(elbow[side], pivot[side]), upperScale[side]));
-            }
-            bool IsUpper(string part) => part == "UpperArm" || part == "Clavicle";
-            double SegmentScale(char side, string part) => IsUpper(part) ? upperScale[side] : foreScale[side];
-            // A point carried by a part of the arm (the upper arm, or the forearm and everything past it).
-            double[] Fit(double[] p, char side, string part) => IsUpper(part)
-                ? Matrix.Add(pivot[side], Matrix.Scale(Matrix.Subtract(p, pivot[side]), upperScale[side]))
-                : Matrix.Add(fittedElbow[side], Matrix.Scale(Matrix.Subtract(p, elbow[side]), foreScale[side]));
-
-            // R6 arms are one block (see Straight).
+            // An R6 arm is one rigid block: it follows the forearm whole, as R6 arms do.
             var wholeArm = new Dictionary<int, char>();
-            var wholeSides = new HashSet<char>();
             int Bone(char side, string name) => bones.FindIndex(b => b.Name == Prefix + side + "_" + name);
             foreach (char side in new[] { 'L', 'R' })
                 if (scene.Rig.IsWholeLimb(side == 'L' ? BodyPart.LeftLowerArm : BodyPart.RightLowerArm))
-                {
-                    wholeSides.Add(side);
-                    wholeArm[Bone(side, "Hand")] = side;
-                    wholeArm[Bone(side, "UpperArm")] = side;
-                    wholeArm[Bone(side, "Forearm")] = side;
-                }
+                    foreach (string part in new[] { "UpperArm", "Forearm", "Hand" })
+                        if (Bone(side, part) is int index && index >= 0)
+                            wholeArm[index] = side;
             List<KeyValuePair<int, double>> RigLinks(int position) =>
                 Links(position, scene.Rig, boneOf).Where(l => l.Key != spine && map.ContainsKey(l.Key)).ToList();
-            // The R6 side whose block a vertex belongs to (its main weight is on that side's upper arm or hand, the bones the block
-            // blends between), or null.
+            // The R6 side whose block a vertex belongs to (its main weight is on that side's upper arm, forearm or hand), or null.
             char? WholeSide(List<KeyValuePair<int, double>> links)
             {
                 KeyValuePair<int, double> main = links.OrderByDescending(l => l.Value).FirstOrDefault();
                 return wholeArm.TryGetValue(main.Key, out char found) ? found : (char?)null;
-            }
-            // The direction an R6 block runs, from the shoulder joint to the wrist (unfitted Source space).
-            double[] BlockAxis(char side)
-            {
-                double[] axis = Matrix.Subtract(bones[Bone(side, "Hand")].Position, pivot[side]);
-                return Matrix.Scale(axis, 1 / Math.Max(Matrix.Length(axis), 1e-6));
-            }
-            List<KeyValuePair<int, double>> ArmLinks(int position) => RigLinks(position);
-
-            // Roblox arms are much thicker for their length than Valve's (a blocky arm is half as wide as it is long), so a
-            // uniformly fitted arm fills the bottom of the first-person view. Across the arm, each side is instead scaled to
-            // about Valve's thickness: the offset from the upper arm or forearm axis shrinks; arms already that thin keep it.
-            double[] Across(double[] p, char side, string part)
-            {
-                double[] Ours(string bone) => bones.First(b => b.Name == Prefix + side + "_" + bone).Position;
-                double[] start = part == "UpperArm" ? Ours("UpperArm") : Ours("Forearm");
-                double[] axis = Matrix.Subtract(part == "UpperArm" ? Ours("Forearm") : Ours("Hand"), start);
-                double length = Matrix.Length(axis);
-                if (length < 1e-6)
-                    return new double[3];
-                axis = Matrix.Scale(axis, 1 / length);
-                double[] offset = Matrix.Subtract(p, start);
-                return Matrix.Subtract(offset, Matrix.Scale(axis, Matrix.Dot(offset, axis)));
-            }
-            // The arm bone a vertex mostly follows: its side and name ("UpperArm", "Forearm", "Hand", "Finger1", ...).
-            string PartOf(int bone, out char side)
-            {
-                Match match = armBone.Match(bones[bone].Name);
-                side = match.Success ? match.Groups[1].Value[0] : 'L';
-                return match.Success ? match.Groups[2].Value : null;
-            }
-            // The arm's own thickness: the 90th-percentile distance of upper arm and forearm vertices from their axis.
-            var radii = new Dictionary<char, List<double>> { ['L'] = new List<double>(), ['R'] = new List<double>() };
-            foreach (int position in model.Triangles.Where(include).SelectMany(t => t.Corners).Select(c => c.Position).Distinct())
-            {
-                var links = ArmLinks(position);
-                if (links.Sum(l => l.Value) < 0.5)
-                    continue;
-                string part = PartOf(links.OrderByDescending(l => l.Value).First().Key, out char side);
-                if (part == "UpperArm" || part == "Forearm")
-                    radii[side].Add(Matrix.Length(Across(ToSource(scene.Point(model.Positions[position]), units), side, part)));
-            }
-            // Per side, the scale across the arm that brings it to Valve's thickness (no thinner than each segment's own scale).
-            var thinTarget = new Dictionary<char, double>();
-            double Thin(char side, string part) => Math.Min(SegmentScale(side, part), thinTarget[side]);
-            foreach (char side in new[] { 'L', 'R' })
-            {
-                double[] Valve(string bone) => valve.Find(Prefix + side + "_" + bone).WorldPosition;
-                double valveLength = Matrix.Length(Matrix.Subtract(Valve("Forearm"), Valve("UpperArm"))) + Matrix.Length(Matrix.Subtract(Valve("Hand"), Valve("Forearm")));
-                List<double> sorted = radii[side].OrderBy(r => r).ToList();
-                double radius = sorted.Count > 0 ? sorted[Math.Min(sorted.Count - 1, (int)(sorted.Count * 0.9))] : 0;
-                // An R6 block keeps more of its bulk: measured at its corners, Valve's radius would leave a thin stick.
-                double target = (wholeSides.Contains(side) ? BlockArmRadius : ArmRadius) * valveLength;
-                thinTarget[side] = radius > 1e-6 ? target / radius : double.MaxValue;
-            }
-            // Fitted to Valve's length, then thinned across the upper arm or forearm axis (hands and fingers use the forearm's).
-            // Roblox hands reach much further past the wrist than Valve's (13-19 units once fitted, against about 7), so the
-            // arm looks long and the hand pokes past the weapon. Whatever lies past the wrist is shortened along the forearm
-            // to Valve's hand reach (its wrist to fingertips); the squeeze starts at nothing at the wrist, so there is no seam.
-            var wrist = new Dictionary<char, double[]>();
-            var forearmAxis = new Dictionary<char, double[]>();
-            var shorten = new Dictionary<char, double>();
-            foreach (char side in new[] { 'L', 'R' })
-            {
-                double[] Ours(string bone) => bones.First(b => b.Name == Prefix + side + "_" + bone).Position;
-                double[] axis = Matrix.Subtract(Ours("Hand"), Ours("Forearm"));
-                double axisLength = Matrix.Length(axis);
-                forearmAxis[side] = axisLength > 1e-6 ? Matrix.Scale(axis, 1 / axisLength) : new double[] { 0, 0, -1 };
-                wrist[side] = Fit(Ours("Hand"), side, "Hand");
-
-                double[] valveHand = valve.Find(Prefix + side + "_Hand").WorldPosition;
-                double[] valveAxis = Matrix.Subtract(valveHand, valve.Find(Prefix + side + "_Forearm").WorldPosition);
-                valveAxis = Matrix.Scale(valveAxis, 1 / Math.Max(1e-6, Matrix.Length(valveAxis)));
-                // The last finger joints, plus about an inch for the fingertips past them.
-                var fingers = valve.Bones.Where(b => b.Name.StartsWith(Prefix + side + "_Finger", StringComparison.Ordinal)).ToList();
-                double valveReach = fingers.Count > 0 ? fingers.Max(b => Matrix.Dot(Matrix.Subtract(b.WorldPosition, valveHand), valveAxis)) + 1 : 7;
-
-                var reaches = new List<double>();
-                foreach (int position in model.Triangles.Where(include).SelectMany(t => t.Corners).Select(c => c.Position).Distinct())
-                {
-                    var links = ArmLinks(position);
-                    if (links.Sum(l => l.Value) < 0.5)
-                        continue;
-                    string part = PartOf(links.OrderByDescending(l => l.Value).First().Key, out char linkSide);
-                    if (linkSide == side && part != null && (part == "Hand" || part.StartsWith("Finger", StringComparison.Ordinal)))
-                        reaches.Add(Matrix.Dot(Matrix.Subtract(Fit(ToSource(scene.Point(model.Positions[position]), units), side, "Hand"), wrist[side]), forearmAxis[side]));
-                }
-                // The 95th percentile, so a held item or stray vertex doesn't decide the hand's length.
-                List<double> sorted = reaches.OrderBy(r => r).ToList();
-                double reach = sorted.Count > 0 ? sorted[Math.Min(sorted.Count - 1, (int)(sorted.Count * 0.95))] : 0;
-                shorten[side] = reach > valveReach ? valveReach / reach : 1;
-            }
-
-            var upperAxis = new Dictionary<char, double[]>();
-            var shoulderCap = new Dictionary<char, double>();
-            foreach (char side in new[] { 'L', 'R' })
-            {
-                double[] Valve(string bone) => valve.Find(Prefix + side + "_" + bone).WorldPosition;
-                double[] axis = Matrix.Subtract(bones.First(b => b.Name == Prefix + side + "_Forearm").Position, pivot[side]);
-                double axisLength = Matrix.Length(axis);
-                upperAxis[side] = axisLength > 1e-6 ? Matrix.Scale(axis, 1 / axisLength) : new double[] { 0, 0, -1 };
-                shoulderCap[side] = ArmRadius * (Matrix.Length(Matrix.Subtract(Valve("Forearm"), Valve("UpperArm"))) + Matrix.Length(Matrix.Subtract(Valve("Hand"), Valve("Forearm"))));
-            }
-
-            // The thinning is blended by the vertex's skin weights, so it changes smoothly across the elbow and wrist instead of
-            // switching axis where neighbouring vertices follow different bones (which sheared the mesh at the joints).
-            double[] Shape(double[] p, List<KeyValuePair<int, double>> links)
-            {
-                PartOf(links.OrderByDescending(l => l.Value).First().Key, out char side);
-                double total = links.Sum(l => l.Value);
-                // Each bone's fit, blended by its weight (so the elbow stays smooth where the two segments' scales meet).
-                double[] result = new double[3];
-                foreach (var link in links)
-                {
-                    string part = PartOf(link.Key, out char linkSide) ?? "UpperArm";
-                    result = Matrix.Add(result, Matrix.Scale(Fit(p, linkSide, part), link.Value / total));
-                }
-                foreach (var link in links)
-                {
-                    string part = PartOf(link.Key, out char linkSide);
-                    if (part == null || part == "Clavicle")
-                        continue;
-                    double[] across = Across(p, linkSide, part == "UpperArm" ? "UpperArm" : "Forearm");
-                    result = Matrix.Add(result, Matrix.Scale(across, (Thin(linkSide, part) - SegmentScale(linkSide, part)) * link.Value / total));
-                }
-                double past = Matrix.Dot(Matrix.Subtract(result, wrist[side]), forearmAxis[side]);
-                if (past > 0)
-                    result = Matrix.Subtract(result, Matrix.Scale(forearmAxis[side], past * (1 - shorten[side])));
-                // Roblox's blocky arms overlap at the elbow, the upper arm block reaching about half a forearm past the joint.
-                // With the elbow bent in first person, that overlap stuck out past the elbow as a long block. The upper arm is
-                // cut back to about the forearm's thickness past the elbow (the forearm reaches back over the joint, so no gap
-                // opens), in proportion to how much the vertex follows the upper arm.
-                double upperShare = links.Where(l => IsUpper(PartOf(l.Key, out _) ?? "")).Sum(l => l.Value) / total;
-                double beyondElbow = Matrix.Dot(Matrix.Subtract(result, fittedElbow[side]), upperAxis[side]);
-                if (upperShare > 0 && beyondElbow > shoulderCap[side])
-                    result = Matrix.Subtract(result, Matrix.Scale(upperAxis[side], (beyondElbow - shoulderCap[side]) * upperShare));
-                return result;
-            }
-
-            // An R6 arm is one rigid block in first person too: laid straight along the forearm, its end just past the wrist and
-            // the rest running back off screen, at about Valve's thickness and with no elbow.
-            var blockEnds = new Dictionary<char, (double Start, double End)>();
-            foreach (char side in wholeSides)
-            {
-                BodyPart arm = side == 'L' ? BodyPart.LeftLowerArm : BodyPart.RightLowerArm;
-                double[] shoulder = pivot[side], axis = BlockAxis(side);
-                var along = model.Triangles.Where(t => scene.Rig.Parts.TryGetValue(t.Group, out BodyPart part) && part == arm).SelectMany(t => t.Corners)
-                    .Select(c => Matrix.Dot(Matrix.Subtract(ToSource(scene.Point(model.Positions[c.Position]), units), shoulder), axis)).ToList();
-                blockEnds[side] = along.Count > 0 ? (along.Min(), along.Max()) : (0, 1);
-            }
-            double[] Straight(double[] p, char side)
-            {
-                double[] axis = BlockAxis(side), offset = Matrix.Subtract(p, pivot[side]);
-                double along = Matrix.Dot(offset, axis);
-                double[] across = Matrix.Subtract(offset, Matrix.Scale(axis, along));
-                double[] forearm = Matrix.Subtract(wrist[side], fittedElbow[side]);
-                double forearmLength = Math.Max(Matrix.Length(forearm), 1e-6);
-                forearm = Matrix.Scale(forearm, 1 / forearmLength);
-                across = Matrix.Subtract(across, Matrix.Scale(forearm, Matrix.Dot(across, forearm)));
-                var (start, end) = blockEnds[side];
-                double[] tip = Matrix.Add(wrist[side], Matrix.Scale(forearm, BlockPastWrist));
-                double back = (end - along) / Math.Max(end - start, 1e-6) * BlockLength * forearmLength;
-                return Matrix.Add(Matrix.Subtract(tip, Matrix.Scale(forearm, back)), Matrix.Scale(across, Thin(side, "Forearm")));
             }
 
             var arms = new List<Bone>();
@@ -671,12 +488,14 @@ namespace Rbx2Source.Export
                 int parent = b.Parent;
                 while (parent >= 0 && !map.ContainsKey(parent))
                     parent = bones[parent].Parent;
-                Match match = armBone.Match(b.Name);
-                double[] position = match.Success && match.Groups[2].Value != "Clavicle" ? Fit(b.Position, match.Groups[1].Value[0], match.Groups[2].Value) : b.Position;
-                arms.Add(new Bone { Name = b.Name, Parent = parent >= 0 ? map[parent] : -1, Position = position, Rotation = b.Rotation });
+                arms.Add(new Bone { Name = b.Name, Parent = parent >= 0 ? map[parent] : -1, Position = b.Position, Rotation = b.Rotation });
             }
             if (viewModel != null)
-                ConformToViewModel(arms, valve, viewModel, scene.Scale);
+            {
+                int[] moved = ConformToViewModel(arms, viewModel, scene.Scale);
+                foreach (int key in map.Keys.ToList())
+                    map[key] = moved[map[key]];
+            }
 
             var text = new StringBuilder(Nodes(arms)).Append(Skeleton(arms.Select(b => Local(b, arms)).ToList())).Append("triangles\n");
             foreach (ObjTriangle triangle in model.Triangles.Where(include))
@@ -691,14 +510,13 @@ namespace Rbx2Source.Export
                 for (int c = 0; c < 3; c++)
                 {
                     ObjCorner corner = triangle.Corners[c];
-                    double[] point = ToSource(scene.Point(model.Positions[corner.Position]), units);
+                    double[] p = ToSource(scene.Point(model.Positions[corner.Position]), units);
                     double[] n = DirectionToSource(ExportScene.Direction(model.Normals[corner.Normal]));
                     double length = Matrix.Length(n);
                     n = length > 0 ? Matrix.Scale(n, 1 / length) : new double[] { 0, 0, 1 };
                     float[] uv = corner.Texture >= 0 ? model.Texcoords[corner.Texture] : new float[2];
                     var links = block.HasValue ? new List<KeyValuePair<int, double>> { new KeyValuePair<int, double>(Bone(block.Value, "Forearm"), 1) } : rigLinks[c];
                     double total = links.Sum(l => l.Value);
-                    double[] p = block.HasValue ? Straight(point, block.Value) : Shape(point, links);
                     text.Append(map[links[0].Key]).Append(' ').Append(V(p)).Append(' ').Append(V(n)).Append(' ')
                         .Append(F(uv[0])).Append(' ').Append(F(uv[1])).Append(' ').Append(links.Count);
                     foreach (var link in links)
@@ -709,56 +527,137 @@ namespace Rbx2Source.Export
             return triangles > 0 ? text.Append("end\n").ToString() : null;
         }
 
-        // Team Fortress 2's first-person arms are animated themselves (weapons bonemerge onto them), on a skeleton in the class's
-        // rest pose but whose arm bones point along other axes. Each arm bone takes the arms model's axes (the turn between the
-        // two skeletons' frames, relative to the upper spine where the arms' root is, snapped to the nearest axis swap), and the
-        // arms model's other bones (weapon and effect bones, fingers the avatar lacks) follow at their offsets from their parents.
-        private static void ConformToViewModel(List<Bone> arms, ValvePlayer valve, ValvePlayer viewModel, double scale)
+        // Team Fortress 2's first-person arms are animated themselves (weapons bonemerge onto them), so the avatar's arms take
+        // the arms model's skeleton:
+        // - Its hierarchy. Its animations turn each bone from its parent there, so a bone missing between two (the Demoman's,
+        //   Soldier's and Engineer's wrists) or a different parent (their upper arms and the Spy's hang from the root, with no
+        //   collar bone) lost or added a turn: the hands, and the weapons merged onto them, pointed sideways or down. A missing
+        //   bone is added at the arms model's offset from the avatar's bone below it.
+        // - Its bone frames (relative to the upper spine, where the arms' root is), each turned by the least that lays the
+        //   avatar's limb along the arms model's (a hand and wrist keep their forearm's turn). The animations then swing the
+        //   avatar's upper arm and forearm as they swing Valve's.
+        // - Its other bones (weapon and effect bones, fingers the avatar lacks), at their offsets from their parents.
+        // Returns each bone's new index.
+        private static int[] ConformToViewModel(List<Bone> arms, ValvePlayer viewModel, double scale)
         {
-            double[] Relative(ValvePlayer player, string name)
+            List<ValvePlayer.Bone> vm = viewModel.Bones;
+            Bone Ours(string name) => arms.FirstOrDefault(b => b.Name == name);
+            int VmIndex(string name) => vm.FindIndex(b => b.Name == name);
+            Bone spine = Ours(Prefix + "Spine4");
+            ValvePlayer.Bone vmSpine = viewModel.Find(Prefix + "Spine4");
+            if (spine != null && vmSpine != null)
             {
-                ValvePlayer.Bone root = player.Find(Prefix + "Spine4"), bone = player.Find(name);
-                return root == null || bone == null ? null : Matrix.Multiply(Matrix.Transpose(root.WorldRotation), bone.WorldRotation);
+                double[] Theirs(ValvePlayer.Bone bone) =>
+                    Matrix.Multiply(spine.Rotation, Matrix.Multiply(Matrix.Transpose(vmSpine.WorldRotation), bone.WorldRotation));
+                string[] chain = { "Clavicle", "UpperArm", "Forearm", "Hand" };
+                foreach (char side in new[] { 'L', 'R' })
+                {
+                    double[] carried = Matrix.Identity;
+                    for (int k = 0; k < chain.Length; k++)
+                    {
+                        Bone bone = Ours(Prefix + side + "_" + chain[k]);
+                        int v = VmIndex(Prefix + side + "_" + chain[k]);
+                        if (bone == null || v < 0)
+                            continue;
+                        double[] theirs = Theirs(vm[v]), turn = carried;
+                        Bone next = k + 1 < chain.Length ? Ours(Prefix + side + "_" + chain[k + 1]) : null;
+                        int vmNext = next != null ? VmIndex(next.Name) : -1;
+                        // The arms model's bone after this one along the arm (the wrist, where it has one before the hand).
+                        int vmChild = vmNext < 0 ? -1 : Enumerable.Range(0, vm.Count).FirstOrDefault(c => vm[c].Parent == v && (c == vmNext || Below(vm, vmNext, c)), -1);
+                        if (vmChild >= 0)
+                        {
+                            double[] limb = Matrix.Subtract(next.Position, bone.Position), along = Matrix.Apply(theirs, vm[vmChild].LocalPosition);
+                            double limbLength = Matrix.Length(limb), alongLength = Matrix.Length(along);
+                            if (limbLength > 1e-6 && alongLength > 1e-6)
+                                turn = AvatarRig.RotationBetween(Matrix.Scale(along, 1 / alongLength), Matrix.Scale(limb, 1 / limbLength));
+                        }
+                        carried = turn;
+                        bone.Rotation = Matrix.Multiply(turn, theirs);
+                    }
+                }
             }
-            foreach (Bone bone in arms)
-            {
-                double[] ours = Relative(valve, bone.Name), theirs = Relative(viewModel, bone.Name);
-                if (ours != null && theirs != null)
-                    bone.Rotation = Matrix.Multiply(bone.Rotation, SnapAxes(Matrix.Multiply(Matrix.Transpose(ours), theirs)));
-            }
+
             var index = new Dictionary<string, int>(StringComparer.Ordinal);
             for (int i = 0; i < arms.Count; i++)
                 index[arms[i].Name] = i;
-            foreach (ValvePlayer.Bone v in viewModel.Bones)
+            // A bone of the arms model between two of ours (a wrist), placed from the nearest of ours below it.
+            for (int v = 0; v < vm.Count; v++)
             {
-                if (index.ContainsKey(v.Name) || v.Parent < 0 || !index.TryGetValue(viewModel.Bones[v.Parent].Name, out int parent))
+                if (index.ContainsKey(vm[v].Name))
+                    continue;
+                int below = Enumerable.Range(0, vm.Count).FirstOrDefault(c => c != v && index.ContainsKey(vm[c].Name) && Below(vm, c, v), -1);
+                if (below < 0)
+                    continue;
+                Bone child = arms[index[vm[below].Name]];
+                double[] turn = Matrix.Multiply(Matrix.Transpose(vm[below].WorldRotation), vm[v].WorldRotation);
+                double[] offset = Matrix.Apply(Matrix.Transpose(vm[below].WorldRotation), Matrix.Subtract(vm[v].WorldPosition, vm[below].WorldPosition));
+                index[vm[v].Name] = arms.Count;
+                arms.Add(new Bone
+                {
+                    Name = vm[v].Name,
+                    Position = Matrix.Add(child.Position, Matrix.Apply(child.Rotation, Matrix.Scale(offset, scale))),
+                    Rotation = Matrix.Multiply(child.Rotation, turn)
+                });
+            }
+            // The rest of the arms model's bones, at their offsets from their parents (in the arms model's order, so a
+            // parent is placed before its children).
+            foreach (ValvePlayer.Bone v in vm)
+            {
+                if (index.ContainsKey(v.Name) || v.Parent < 0 || !index.TryGetValue(vm[v.Parent].Name, out int parent))
                     continue;
                 Bone p = arms[parent];
                 index[v.Name] = arms.Count;
                 arms.Add(new Bone
                 {
                     Name = v.Name,
-                    Parent = parent,
                     Position = Matrix.Add(p.Position, Matrix.Apply(p.Rotation, Matrix.Scale(v.LocalPosition, scale))),
                     Rotation = Matrix.Multiply(p.Rotation, v.LocalRotation)
                 });
             }
+            // Each bone the arms model has hangs from its parent there (the nearest one of ours); the others keep theirs.
+            foreach (Bone bone in arms)
+            {
+                int v = VmIndex(bone.Name);
+                if (v < 0)
+                    continue;
+                int parent = vm[v].Parent;
+                while (parent >= 0 && !index.ContainsKey(vm[parent].Name))
+                    parent = vm[parent].Parent;
+                bone.Parent = parent >= 0 ? index[vm[parent].Name] : -1;
+            }
+            // Parents before children, as the SMD's bone list needs.
+            var order = new List<int>();
+            var placed = new bool[arms.Count];
+            void Place(int i)
+            {
+                if (placed[i])
+                    return;
+                placed[i] = true;
+                if (arms[i].Parent >= 0)
+                    Place(arms[i].Parent);
+                order.Add(i);
+            }
+            for (int i = 0; i < arms.Count; i++)
+                Place(i);
+            var moved = new int[arms.Count];
+            for (int i = 0; i < order.Count; i++)
+                moved[order[i]] = i;
+            List<Bone> sorted = order.Select(i => arms[i]).ToList();
+            foreach (Bone bone in sorted)
+                if (bone.Parent >= 0)
+                    bone.Parent = moved[bone.Parent];
+            arms.Clear();
+            arms.AddRange(sorted);
+            return moved;
         }
 
-        // The signed axis swap nearest a turn, or the turn itself when it is not close to one.
-        private static double[] SnapAxes(double[] turn)
+        // Whether a bone of a skeleton lies below another.
+        private static bool Below(List<ValvePlayer.Bone> bones, int bone, int ancestor)
         {
-            var result = new double[9];
-            var used = new bool[3];
-            for (int row = 0; row < 3; row++)
-            {
-                int best = Enumerable.Range(0, 3).OrderByDescending(column => Math.Abs(turn[3 * row + column])).First();
-                if (used[best] || Math.Abs(turn[3 * row + best]) < 0.7)
-                    return turn;
-                used[best] = true;
-                result[3 * row + best] = Math.Sign(turn[3 * row + best]);
-            }
-            return result;
+            for (int b = bones[bone].Parent; b >= 0; b = bones[b].Parent)
+                if (b == ancestor)
+                    return true;
+            return false;
         }
 
         // Valve's reference pose has the arms down and slightly forward. Rotating the Roblox limbs to the same directions
@@ -1090,7 +989,7 @@ namespace Rbx2Source.Export
         private static string Qc(string modelName, string materialDir, List<Bone> bones, AvatarRig rig, ValvePlayer valve, bool player,
             ExportScene scene, double units, List<string> flexes = null, bool hasGear = false, bool proportions = true,
             IReadOnlyList<(string Name, string File)> accessories = null, IEnumerable<string> includeModels = null, string hitboxes = null,
-            bool staticProp = false)
+            bool staticProp = false, IReadOnlyDictionary<string, double[]> worn = null)
         {
             var qc = new StringBuilder();
             qc.Append("// Generated by RoPorter\n");
@@ -1140,7 +1039,7 @@ namespace Rbx2Source.Export
             Bone Get(string name) => bones.First(b => b.Name == name);
             foreach (ValvePlayer.Attachment attachment in valve.Attachments.Where(a => present.Contains(a.Bone)))
             {
-                double[] position = Matrix.Scale(attachment.Position, scene.Scale);
+                double[] position = worn != null && worn.TryGetValue(attachment.Name, out double[] moved) ? moved : Matrix.Scale(attachment.Position, scene.Scale);
                 int eye = attachment.Name == "lefteye" ? AvatarRig.LeftEye : attachment.Name == "righteye" ? AvatarRig.RightEye : -1;
                 if (attachment.Name == "eyes" || eye >= 0)
                 {
@@ -1196,6 +1095,84 @@ namespace Rbx2Source.Export
                         .Append(F(constraint.Min[axis])).Append(' ').Append(F(constraint.Max[axis])).Append(' ').Append(F(constraint.Friction[axis])).Append('\n');
             }
             return qc.Append("}\n").ToString();
+        }
+
+        // Attachments where the game hangs carried items on the body: Left 4 Dead 2's holstered pistol (on the right thigh), the
+        // primary weapon, melee weapon and medkit (on the back) and the throwables and pills (on the belt).
+        private static readonly HashSet<string> WornNames = new HashSet<string>(new[] { "pistol", "primary", "melee", "medkit", "molotov", "grenade", "pills" },
+            StringComparer.OrdinalIgnoreCase);
+
+        // Valve's attachments sit just off its character's own body, relative to the bone, so on a wider body (a blocky Roblox
+        // leg is wider than a survivor's thigh) the holstered pistol ended up inside the leg. Each worn attachment is moved out
+        // along its direction from the bone to just outside the avatar's surface there, keeping its height along the bone and
+        // its rotation; one already outside stays where Valve has it. Positions are in the bone's frame, by attachment name.
+        private static Dictionary<string, double[]> WornAttachments(List<Bone> bones, WavefrontModel model, ExportScene scene, double units, int[] boneOf,
+            AvatarRig rig, ValvePlayer valve)
+        {
+            var result = new Dictionary<string, double[]>(StringComparer.Ordinal);
+            var body = new HashSet<string>(rig.Parts.Keys, StringComparer.Ordinal);
+            var mainBone = new Dictionary<int, int>();
+            int MainBone(int position)
+            {
+                if (!mainBone.TryGetValue(position, out int bone))
+                    mainBone[position] = bone = Links(position, rig, boneOf)[0].Key;
+                return bone;
+            }
+            // Clearance between the surface and the item's origin (the item's own thickness sits around it).
+            double clearance = 1.5 * scene.Scale;
+            foreach (ValvePlayer.Attachment attachment in valve.Attachments.Where(a => WornNames.Contains(a.Name)))
+            {
+                int index = bones.FindIndex(b => b.Name == attachment.Bone);
+                if (index < 0)
+                    continue;
+                Bone bone = bones[index];
+                double[] position = Matrix.Scale(attachment.Position, scene.Scale);
+                // Out from the bone's axis (X runs along Valve's bones) towards the attachment.
+                double reach = Math.Sqrt(position[1] * position[1] + position[2] * position[2]);
+                if (reach < 1e-3)
+                    continue;
+                double[] direction = { 0, position[1] / reach, position[2] / reach };
+                double[] origin = { position[0], 0, 0 };
+                // The body around this bone: triangles with a corner carried by a bone up to two joints from it (a blocky
+                // torso's sides belong to the spine bones above and below the belt's).
+                var near = new HashSet<int> { index };
+                for (int step = 0; step < 2; step++)
+                    foreach (int i in Enumerable.Range(0, bones.Count).Where(i => near.Contains(bones[i].Parent) || near.Any(n => bones[n].Parent == i)).ToList())
+                        near.Add(i);
+                double[] inverse = Matrix.Transpose(bone.Rotation);
+                double[] Local(int corner) => Matrix.Apply(inverse, Matrix.Subtract(ToSource(scene.Point(model.Positions[corner]), units), bone.Position));
+                double surface = -1;
+                foreach (ObjTriangle triangle in model.Triangles)
+                {
+                    if (!body.Contains(triangle.Group) || triangle.Corners.Length < 3 || !triangle.Corners.Any(c => near.Contains(MainBone(c.Position))))
+                        continue;
+                    double hit = RayHit(origin, direction, Local(triangle.Corners[0].Position), Local(triangle.Corners[1].Position), Local(triangle.Corners[2].Position));
+                    surface = Math.Max(surface, hit);
+                }
+                if (surface > 0 && surface + clearance > reach)
+                    result[attachment.Name] = new[] { position[0], direction[1] * (surface + clearance), direction[2] * (surface + clearance) };
+            }
+            return result;
+        }
+
+        // How far along a ray it meets a triangle (either side), or -1 when it misses (Möller–Trumbore).
+        private static double RayHit(double[] origin, double[] direction, double[] a, double[] b, double[] c)
+        {
+            double[] e1 = Matrix.Subtract(b, a), e2 = Matrix.Subtract(c, a);
+            double[] p = { direction[1] * e2[2] - direction[2] * e2[1], direction[2] * e2[0] - direction[0] * e2[2], direction[0] * e2[1] - direction[1] * e2[0] };
+            double det = Matrix.Dot(e1, p);
+            if (Math.Abs(det) < 1e-12)
+                return -1;
+            double[] t = Matrix.Subtract(origin, a);
+            double u = Matrix.Dot(t, p) / det;
+            if (u < 0 || u > 1)
+                return -1;
+            double[] q = { t[1] * e1[2] - t[2] * e1[1], t[2] * e1[0] - t[0] * e1[2], t[0] * e1[1] - t[1] * e1[0] };
+            double v = Matrix.Dot(direction, q) / det;
+            if (v < 0 || u + v > 1)
+                return -1;
+            double distance = Matrix.Dot(e2, q) / det;
+            return distance > 0 ? distance : -1;
         }
 
         private static string AttachmentLine(string name, string bone, double[] position, double[] rotation)
@@ -1326,10 +1303,22 @@ namespace Rbx2Source.Export
         internal static void Compile(GarrysModInstall install, string folder, string qc, string modelName, IProgress<string> progress, CancellationToken cancellation) =>
             Compile(install.StudioMdl, new[] { Path.Combine(install.Content, "garrysmod.vpk"), install.Content }, "4000", folder, qc, modelName, progress, cancellation);
 
+        // A studiomdl chosen in Settings (such as StudioMDL-CE, which lifts the 32-material limit), used instead of the game's
+        // own for every model; null or missing for the game's.
+        public static string CustomStudioMdl { get; set; }
+
+        // The custom studiomdl when one is set and exists, otherwise the given one.
+        public static string StudioMdlFor(string own) =>
+            !string.IsNullOrWhiteSpace(CustomStudioMdl) && File.Exists(CustomStudioMdl) ? CustomStudioMdl : own;
+
         // The same with any game's studiomdl; mounts (the game's folders and packs, highest priority first) are optional.
         private static void Compile(string studioMdl, IEnumerable<string> mounts, string appId, string folder, string qc, string modelName,
             IProgress<string> progress, CancellationToken cancellation)
         {
+            studioMdl = StudioMdlFor(studioMdl);
+            if (string.IsNullOrEmpty(studioMdl) || !File.Exists(studioMdl))
+                throw new InvalidDataException("studiomdl was not found" + (string.IsNullOrEmpty(studioMdl) ? "" : " (" + studioMdl + ")") +
+                    ". Verify the game's files in Steam, or choose a studiomdl in Settings > Model compiler.");
             string gameInfo = Path.Combine(folder, "gameinfo.txt");
             string searchPaths = string.Concat((mounts ?? Enumerable.Empty<string>()).Select(mount => "\t\t\tgame \"" + ToolPath(mount) + "\"\n"));
             File.WriteAllText(gameInfo, "\"GameInfo\"\n{\n\tgame \"RoPorter\"\n\ttype multiplayer_only\n\tFileSystem\n\t{\n\t\tSteamAppId " + appId +
@@ -1737,6 +1726,21 @@ namespace Rbx2Source.Export
             return Path.GetFileName(vpk);
         }
 
+        // A Counter-Strike: Source custom folder: the compiled models and materials in roporter_<name>_<model>, for the game's
+        // cstrike/custom folder (which loads loose folders). The sources stay beside it.
+        private static string PackCounterStrikeSource(CssInstall css, string folder, string id, CssCharacter character, IProgress<string> progress)
+        {
+            string packName = "roporter_" + id + "_" + character.Key;
+            string pack = Path.Combine(folder, packName);
+            Directory.CreateDirectory(pack);
+            foreach (string part in new[] { "models", "materials" })
+                if (Directory.Exists(Path.Combine(folder, part)))
+                    Directory.Move(Path.Combine(folder, part), Path.Combine(pack, part));
+            progress?.Report("Copy the " + packName + " folder into Counter-Strike: Source's cstrike" + Path.DirectorySeparatorChar + "custom folder (" +
+                css.CustomFolder + "). " + character.Name + " is replaced on servers that allow custom models (your own, or community servers with sv_pure 0).");
+            return packName;
+        }
+
         // Packs a folder into <folder>.vpk beside it with a game's vpk.exe, then deletes the folder.
         private static string RunVpk(string vpkTool, string workingFolder, string pack, CancellationToken cancellation)
         {
@@ -1769,14 +1773,18 @@ namespace Rbx2Source.Export
 
         // Garry's Mod's studiomdl (from its October 2026 update) crashes with EXCEPTION_ACCESS_VIOLATION whenever it opens a
         // loose .vtf, ours or Valve's, after writing the model. It only needs the .vmt files (their flags), so the folder's
-        // textures are renamed out of its way while it runs and put back when this is disposed.
-        internal static IDisposable HideTextures(string folder)
+        // textures are renamed out of its way while it runs and put back when this is disposed. Textures under a folder in keep
+        // (relative to materials) stay where they are.
+        internal static IDisposable HideTextures(string folder, params string[] keep)
         {
             string materials = Path.Combine(folder, "materials");
             var hidden = new List<string>();
+            var kept = keep.Select(k => Path.Combine(materials, k) + Path.DirectorySeparatorChar).ToList();
             if (Directory.Exists(materials))
                 foreach (string texture in Directory.EnumerateFiles(materials, "*.vtf", SearchOption.AllDirectories).ToList())
                 {
+                    if (kept.Any(k => texture.StartsWith(k, StringComparison.OrdinalIgnoreCase)))
+                        continue;
                     File.Move(texture, texture + HiddenTexture);
                     hidden.Add(texture);
                 }
@@ -1808,7 +1816,9 @@ namespace Rbx2Source.Export
             var lines = log.Split('\n').Select(l => l.Trim())
                 .Where(l => l.Length > 0 && l.IndexOf("mount.cfg", StringComparison.OrdinalIgnoreCase) < 0 && l.IndexOf("Aborted Processing", StringComparison.OrdinalIgnoreCase) < 0)
                 .ToList();
+            // vbsp's missing default cubemap is only a warning: a map builds without it, so it is never why a tool failed.
             var errors = lines.Where(l => !l.StartsWith("WARNING", StringComparison.OrdinalIgnoreCase) &&
+                l.IndexOf("to build the default cubemap", StringComparison.OrdinalIgnoreCase) < 0 &&
                 Regex.IsMatch(l, @"error|leak|MAX_MAP|exceeded|can't|cannot|unable|failed", RegexOptions.IgnoreCase)).Distinct().Take(6).ToList();
             string failure = string.Join(Environment.NewLine, errors.Count > 0 ? errors : lines.Skip(Math.Max(0, lines.Count - 6)));
             // Windows' Controlled folder access keeps unknown programs from writing to Documents and the Desktop.
@@ -1884,13 +1894,43 @@ namespace Rbx2Source.Export
         {
             if (OperatingSystem.IsWindows())
                 return new ProcessStartInfo(ToolPath(exe), arguments);
-            string wine = new[] { "wine64", "wine" }.Select(FindProgram).FirstOrDefault(found => found != null)
+            string wine = FindWine()
                 ?? throw new InvalidDataException(Path.GetFileName(exe) + " is a Windows program: install Wine to run Garry's Mod's tools on " +
-                    (OperatingSystem.IsMacOS() ? "macOS" : "Linux") + ".");
+                    (OperatingSystem.IsMacOS() ? "macOS" : "Linux") + " (or install Proton from Steam, whose Wine is used when no other is found).");
             var start = new ProcessStartInfo(wine, "\"" + ToolPath(exe) + "\" " + arguments);
             // Wine's own messages would otherwise fill the tool's log.
             start.Environment["WINEDEBUG"] = "-all";
             return start;
+        }
+
+        // Wine: the program named by $WINE, then wine64 or wine on the PATH, then the Wine inside a Proton that Steam installed
+        // (SteamOS has no Wine of its own, only Proton's). Newer Protons have only "wine" (it runs 64-bit programs too).
+        private static string FindWine()
+        {
+            string named = Environment.GetEnvironmentVariable("WINE");
+            if (!string.IsNullOrWhiteSpace(named))
+                return File.Exists(named) ? named : FindProgram(named);
+            string onPath = new[] { "wine64", "wine" }.Select(FindProgram).FirstOrDefault(found => found != null);
+            if (onPath != null)
+                return onPath;
+            var protons = new List<string>();
+            foreach (string library in GarrysModInstall.SteamLibraries())
+                foreach (string parent in new[] { Path.Combine(library, "steamapps", "common"), Path.Combine(library, "compatibilitytools.d") })
+                    try
+                    {
+                        if (Directory.Exists(parent))
+                            protons.AddRange(Directory.GetDirectories(parent).Where(folder =>
+                                Path.GetFileName(folder).IndexOf("Proton", StringComparison.OrdinalIgnoreCase) >= 0));
+                    }
+                    catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
+                    {
+                    }
+            // The newest Proton first ("Proton 9.0" before "Proton 8.0"); Experimental and custom builds after numbered ones.
+            return protons.OrderByDescending(folder => Regex.Match(Path.GetFileName(folder), @"\d+(\.\d+)?") is Match version && version.Success
+                    ? double.Parse(version.Value, CultureInfo.InvariantCulture) : 0)
+                .SelectMany(folder => new[] { "files", "dist" }.SelectMany(sub => new[] { "wine64", "wine" }
+                    .Select(name => Path.Combine(folder, sub, "bin", name))))
+                .FirstOrDefault(File.Exists);
         }
 
         // A program on the PATH, or null.

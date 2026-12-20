@@ -32,6 +32,11 @@ namespace Rbx2Source.Export
 
         public bool Flag(string property) => Properties.TryGetValue(property, out object value) && value is bool flag && flag;
 
+        // The first of these properties holding an asset reference. Roblox moved asset references to Content properties
+        // (MeshContent, TextureContent, SkyboxBackContent...), and a file can hold both, the old one left empty.
+        public string Content(params string[] properties) =>
+            properties.Select(property => Get<string>(property)).FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));
+
         public IEnumerable<RobloxInstance> Descendants() => Children.SelectMany(child => new[] { child }.Concat(child.Descendants()));
     }
 
@@ -349,8 +354,13 @@ namespace Rbx2Source.Export
                         values[i] = new[] { RotatedFloat(chunk, offset, count, i), RotatedFloat(chunk, offset + 4 * count, count, i), RotatedFloat(chunk, offset + 8 * count, count, i) }
                             .Concat(rotations[i]).ToArray();
                     return values;
+                case 0x22: // Content
+                    object[] contents = ReadContents(chunk, offset, count);
+                    if (contents != null)
+                        return contents;
+                    goto default;
                 default:
-                    // Newer Content values: when every instance has one asset reference, they are matched up in order.
+                    // Other newer types: when every instance has one asset reference, they are matched up in order.
                     string text = Encoding.UTF8.GetString(chunk, offset, remaining);
                     var references = Regex.Matches(text, @"rbxassetid://\d+|[?&]id=\d+", RegexOptions.IgnoreCase);
                     if (references.Count != count)
@@ -359,6 +369,38 @@ namespace Rbx2Source.Export
                         values[i] = references[i].Value;
                     return values;
             }
+        }
+
+        // Content values (MeshContent, TextureContent, ColorMapContent, a Sky's faces, and since 2025 also MeshId, Texture...):
+        // every instance's source type (0 none, 1 a URI, 2 an object), then the URIs in order, then the object referents. An
+        // instance without an asset is "none", so values can't be matched to instances by counting references; only the URIs
+        // are read (an object, such as an EditableImage, has nothing in the file to export).
+        private static object[] ReadContents(byte[] chunk, int offset, int count)
+        {
+            if (offset + 4L * count + 4 > chunk.Length)
+                return null;
+            var sources = new int[count];
+            for (int i = 0; i < count; i++)
+            {
+                uint raw = Interleaved(chunk, offset, count, i);
+                sources[i] = (int)(raw >> 1) ^ -(int)(raw & 1);
+                if (sources[i] < 0 || sources[i] > 2)
+                    return null;
+            }
+            offset += 4 * count;
+            int uriCount = BitConverter.ToInt32(chunk, offset);
+            offset += 4;
+            if (uriCount != sources.Count(source => source == 1))
+                return null;
+            var values = new object[count];
+            for (int i = 0; i < count; i++)
+                if (sources[i] == 1)
+                {
+                    if (offset + 4 > chunk.Length)
+                        return null;
+                    values[i] = ReadString(chunk, offset, out offset);
+                }
+            return values;
         }
 
         // An axis-aligned orientation stored as one byte: (ID - 1) is 6 * right + up, each a normal (+X, +Y, +Z, -X, -Y, -Z),

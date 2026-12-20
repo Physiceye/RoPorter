@@ -282,8 +282,8 @@ namespace Rbx2Source.Export
         // they join however far this skeleton's proportions are from Roblox's, while the character still looks like a Roblox
         // avatar. One even scale fits the trunk between this skeleton's hips and shoulders, so the arms attach where the hero's
         // do; the head keeps its Roblox proportion to the torso and may stand above this skeleton's head. Each limb segment runs
-        // from one of this skeleton's joints to the next and thickens as it lengthens (within bounds, so legs don't fuse), which
-        // keeps each piece blocky; a limb stops short of a joint deep in the body by up to most of its own thickness, which keeps
+        // from one of this skeleton's joints to the next, as thick as the trunk's scale makes it (so limbs keep the avatar's
+        // proportions to the body however long the hero's are); a limb stops short of a joint deep in the body by up to most of its own thickness, which keeps
         // the joint inside the limb. Feet scale evenly to meet the ground.
         private Func<double[], double[]>[] ConnectMoves(ExportScene scene, int[] boneOf)
         {
@@ -296,8 +296,9 @@ namespace Rbx2Source.Export
             double[] theirShoulders = Mid(Theirs(Rig("LeftUpperArm")), Theirs(Rig("RightUpperArm")));
             double trunkSpan = Matrix.Length(Matrix.Subtract(shoulders, hips));
             double fit = trunkSpan > 1e-6 ? Matrix.Length(Matrix.Subtract(theirShoulders, theirHips)) / trunkSpan : 1;
-            // A piece's thickness follows how much it lengthens, held in bounds: thighs an inch apart would fuse unbounded.
-            double Blocky(double stretch) => Math.Min(Math.Max(stretch, 0.5), 1.5);
+            // A piece's thickness is the trunk's scale, whatever its length becomes. Thickening limbs as they lengthened made a
+            // hero's long legs half again as thick as the avatar's own beside a torso shrunk to fit (issues #45 and #48).
+            double Blocky(double stretch) => fit;
             Func<double[], double[]> trunk = p => Matrix.Add(theirHips, Matrix.Scale(Matrix.Subtract(p, hips), fit));
             var moves = new Func<double[], double[]>[AvatarRig.BoneNames.Length];
 

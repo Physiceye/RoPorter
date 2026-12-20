@@ -164,9 +164,13 @@ namespace Rbx2Source.Export
                 throw new InvalidDataException("The export folder is not a Garry's Mod addon: " + folder);
             GarrysModInstall install = GarrysModInstall.Find() ?? throw new InvalidDataException(
                 "Garry's Mod was not found. Its gmad and gmpublish tools are needed to upload to the Workshop.");
-            string gmad = Path.Combine(install.Folder, "bin", "gmad.exe"), gmpublish = Path.Combine(install.Folder, "bin", "gmpublish.exe");
+            string bin = Path.Combine(install.Folder, "bin");
+            // On Linux and macOS Garry's Mod's own native tools come first: gmpublish.exe in Wine cannot see the native Steam
+            // client, so it always reported that Steam was not running.
+            string gmad = NativeTool(bin, "gmad") ?? Path.Combine(bin, "gmad.exe"), gmpublish = NativeTool(bin, "gmpublish") ?? Path.Combine(bin, "gmpublish.exe");
             if (!File.Exists(gmad) || !File.Exists(gmpublish))
-                throw new InvalidDataException("Garry's Mod's gmad.exe or gmpublish.exe is missing from " + Path.Combine(install.Folder, "bin") + ".");
+                throw new InvalidDataException("Garry's Mod's gmad.exe or gmpublish.exe is missing from " + bin + ".");
+            string Argument(string tool, string path) => IsNative(tool) ? "\"" + Path.GetFullPath(path) + "\"" : Quote(path);
             string icon = Path.Combine(folder, IconFile);
             if (!File.Exists(icon))
                 WriteIcon(null, icon);
@@ -175,35 +179,40 @@ namespace Rbx2Source.Export
             try
             {
                 progress?.Report("Packing the addon with gmad...");
-                var packed = await RunAsync(gmad, "create -folder " + Quote(folder) + " -out " + Quote(gma), cancellation).ConfigureAwait(false);
+                var packed = await RunAsync(gmad, "create -folder " + Argument(gmad, folder) + " -out " + Argument(gmad, gma), cancellation).ConfigureAwait(false);
                 if (packed.Key != 0 || !File.Exists(gma))
                     throw new InvalidDataException("gmad could not pack the addon:\n" + Tail(packed.Value));
 
                 long? existing = PublishedId(folder);
                 progress?.Report(existing.HasValue ? "Updating Workshop item " + existing.Value + "..." : "Uploading to the Steam Workshop...");
                 string arguments = existing.HasValue
-                    ? "update -id " + existing.Value.ToString(CultureInfo.InvariantCulture) + " -addon " + Quote(gma) + " -icon " + Quote(icon) +
+                    ? "update -id " + existing.Value.ToString(CultureInfo.InvariantCulture) + " -addon " + Argument(gmpublish, gma) + " -icon " + Argument(gmpublish, icon) +
                         " -changes \"" + ChangeNote + "\""
-                    : "create -icon " + Quote(icon) + " -addon " + Quote(gma);
-                var published = await RunAsync(gmpublish, arguments, cancellation).ConfigureAwait(false);
+                    : "create -icon " + Argument(gmpublish, icon) + " -addon " + Argument(gmpublish, gma);
+                var published = await RunAsync(gmpublish, arguments, cancellation, SteamEnvironment(gmpublish)).ConfigureAwait(false);
                 string output = published.Value;
-                if (Regex.IsMatch(output, @"\b(error|failed|failure|couldn't|could not)\b", RegexOptions.IgnoreCase) && !Regex.IsMatch(output, @"\bSuccess", RegexOptions.IgnoreCase))
-                    throw new InvalidDataException("gmpublish could not upload the addon (is Steam running and signed in?):\n" + Tail(output));
                 if (existing.HasValue)
                 {
-                    if (published.Key != 0)
-                        throw new InvalidDataException("gmpublish could not update the addon:\n" + Tail(output));
+                    if (published.Key != 0 || Failed(output))
+                        throw new InvalidDataException("gmpublish could not update the addon (" + SteamHint(gmpublish) + "):\n" + Tail(output));
                     // Updates replace only the addon and its icon: the description and page image were set when the item
                     // was created, and may have been edited on its Workshop page since.
                     SetPublishedId(folder, existing.Value);
                     return existing.Value;
                 }
-                Match uid = Regex.Match(output, @"UID:\s*(\d+)", RegexOptions.IgnoreCase);
-                if (!uid.Success)
+                // gmpublish creates the item ("Success! Your new item ID is ...!") before it uploads the title, icon and addon, so
+                // an upload that failed after that left an empty item (0 B, no title or icon) that was reported as uploaded. The
+                // item is kept (the next upload updates it instead of creating another), and the failure is reported.
+                Match uid = Regex.Match(output, @"(?:new item ID is|UID:)\s*(\d+)", RegexOptions.IgnoreCase);
+                if (!uid.Success && !Failed(output))
                     uid = Regex.Matches(output, @"\b(\d{6,})\b").Cast<Match>().LastOrDefault() ?? uid;
                 if (!uid.Success || !long.TryParse(uid.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out long id))
-                    throw new InvalidDataException("gmpublish did not report a Workshop item ID (is Steam running and signed in?):\n" + Tail(output));
+                    throw new InvalidDataException("gmpublish could not create the Workshop item (" + SteamHint(gmpublish) + "):\n" + Tail(output));
                 SetPublishedId(folder, id);
+                string upload = output.Substring(uid.Index + uid.Length);
+                if (published.Key != 0 || Failed(upload))
+                    throw new InvalidDataException("Workshop item " + id + " was created, but gmpublish could not upload the addon to it:\n" + Tail(upload) +
+                        "\nUpload again to finish it (the same item is updated).");
                 await UpdateDetailsAsync(folder, id, progress, cancellation).ConfigureAwait(false);
                 return id;
             }
@@ -218,6 +227,48 @@ namespace Rbx2Source.Export
                 }
             }
         }
+
+        // Garry's Mod's native gmad or gmpublish on Linux (gmad_linux) or macOS (gmad_osx), or null (always on Windows).
+        private static string NativeTool(string bin, string name)
+        {
+            if (OperatingSystem.IsWindows())
+                return null;
+            string suffix = OperatingSystem.IsMacOS() ? "_osx" : "_linux";
+            return new[] { Path.Combine(bin, name + suffix), Path.Combine(bin, "linux64", name + suffix), Path.Combine(bin, "linux64", name),
+                Path.Combine(bin, "osx64", name + suffix), Path.Combine(bin, "osx64", name) }.FirstOrDefault(File.Exists);
+        }
+
+        private static bool IsNative(string tool) => !tool.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+
+        // gmpublish signs in to Steam as Garry's Mod: SteamAppId tells steam_api which game it is when Steam did not start it
+        // (without it, and without a steam_appid.txt beside the tool, it reports that Steam is not running). A native tool
+        // also needs to find libsteam_api beside it.
+        private static (string Name, string Value)[] SteamEnvironment(string tool)
+        {
+            var variables = new System.Collections.Generic.List<(string, string)> { ("SteamAppId", "4000"), ("SteamGameId", "4000") };
+            if (IsNative(tool) && OperatingSystem.IsLinux())
+            {
+                string folder = Path.GetDirectoryName(tool), existing = Environment.GetEnvironmentVariable("LD_LIBRARY_PATH");
+                variables.Add(("LD_LIBRARY_PATH", folder + Path.PathSeparator + Path.GetDirectoryName(folder) +
+                    (string.IsNullOrEmpty(existing) ? "" : Path.PathSeparator + existing)));
+            }
+            return variables.ToArray();
+        }
+
+        // What to check when gmpublish could not reach Steam.
+        private static string SteamHint(string tool)
+        {
+            string hint = "is Steam running and signed in to an account that owns Garry's Mod?";
+            if (OperatingSystem.IsWindows() && Environment.IsPrivilegedProcess)
+                hint += " RoPorter is running as administrator, and a tool started from it cannot reach a Steam that is not: run RoPorter normally";
+            else if (!IsNative(tool))
+                hint += " Garry's Mod's native gmpublish was not found, and gmpublish.exe in Wine cannot see the native Steam client";
+            return hint;
+        }
+
+        // gmpublish's failure lines ("Update failed! ...", "Failed to update addon file!", "Error opening addon!").
+        private static bool Failed(string output) =>
+            Regex.IsMatch(output, @"\b(error|failed|failure|couldn't|could not)\b", RegexOptions.IgnoreCase);
 
         // A path argument for a Valve tool (a Wine path on Linux and macOS).
         internal static string Quote(string path) => "\"" + SourceExporter.ToolPath(path) + "\"";

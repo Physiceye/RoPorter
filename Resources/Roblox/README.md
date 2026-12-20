@@ -36,6 +36,12 @@ they show just the part's colour.
 Roblox's default sky (used when a place has no Sky), from the client's `PlatformContent/pc/textures/sky/sky512_*.tex` files
 (DXT1 DDS images), decoded and saved as JPEG.
 
+## surfaces/
+
+`studs.png`: the part surface atlas from the client's `PlatformContent/pc/textures/studs.dds` (DXT1, 128 x 2048), decoded. It is
+2 studs wide and holds four sections 8 studs tall: studs, glue, inlets and universal. Roblox multiplies it onto a part's colour
+and material (grey 128 is neutral); `Export/PartSurfaces.cs` bakes it into the exported faces that show Studs, Inlet or Universal.
+
 ## content/
 
 Classic `rbxasset://` textures (SpawnLocation.png, the old gear and hat textures, the classic sky), at their rbxasset paths.

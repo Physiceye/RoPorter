@@ -357,8 +357,13 @@ namespace Rbx2Source.Export
             // whose shape differs only at its edges, such as a square head fitted with a round mesh; this catches it.
             public double Spread;
 
-            // Whether the mesh has the rendered head's shape, so it can stand in for it (see ReplaceHead).
-            public bool SameShape => Spread <= 0.06 * HeadHeight;
+            // Whether the mesh has the rendered head's shape, so it can stand in for it (see ReplaceHead). The head's own mesh
+            // matches its render to about 0.05% of the head's height, and a mood expression in the render to about 2%; at 6% a
+            // round head could pass for Roblox's standard one, which then replaced it (issue #56).
+            public bool SameShape => Spread <= 0.03 * HeadHeight;
+
+            // How far the shapes differ, as a share of the head's height.
+            public double ShapeDifference => HeadHeight > 0 ? Spread / HeadHeight : 0;
 
             public float[] Point(float[] p) => new[]
             {
@@ -403,8 +408,23 @@ namespace Rbx2Source.Export
             double headHeight = Math.Max(targetBounds[4] - targetBounds[1], 1e-6);
             var sample = target.Where((point, index) => index % Math.Max(1, target.Count / 3000) == 0).ToList();
 
+            // Rendered heads face -Z. A head mesh's facial rig says which way it faces: its eyes are in front of the head's
+            // centre. A head nearly the same shape front and back (a classic-style dynamic head) fits about as well turned
+            // round, and the closer fit alone could pick the half turn by a hair, putting the face on the back of the head.
+            // So the turn that puts the eyes in front is kept unless the other fits clearly better.
+            double preferred = 1;
+            var eyes = mesh.Bones.Where(bone => bone.Name != null && (bone.Name.Equals("LeftEyeRoot", StringComparison.OrdinalIgnoreCase) ||
+                bone.Name.Equals("RightEyeRoot", StringComparison.OrdinalIgnoreCase) || bone.Name.StartsWith("L_eye", StringComparison.OrdinalIgnoreCase) ||
+                bone.Name.StartsWith("R_eye", StringComparison.OrdinalIgnoreCase))).ToList();
+            if (eyes.Count > 0)
+            {
+                double meshMin = sources.Min(index => mesh.Positions[index][2]), meshMax = sources.Max(index => mesh.Positions[index][2]);
+                if (eyes.Average(bone => bone.Position[2]) > (meshMin + meshMax) / 2)
+                    preferred = -1;
+            }
+
             HeadFit best = null;
-            foreach (double flip in new[] { 1.0, -1.0 })
+            foreach (double flip in new[] { preferred, -preferred })
             {
                 // Rendered heads face -Z like mesh space; also try a half turn for meshes authored the other way round.
                 var source = sources.Select(index => new double[] { flip * mesh.Positions[index][0], mesh.Positions[index][1], flip * mesh.Positions[index][2] }).ToList();
@@ -453,7 +473,7 @@ namespace Rbx2Source.Export
                         }
                     }
                 }
-                if (best == null || error < best.Error)
+                if (best == null || error < 0.5 * best.Error)
                     best = new HeadFit { Scale = scale, Offset = offset, Flip = flip, Error = error, HeadHeight = headHeight };
             }
             if (best == null || best.Error > 0.03 * headHeight)

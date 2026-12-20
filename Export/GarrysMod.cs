@@ -21,9 +21,9 @@ namespace Rbx2Source.Export
             Folder = folder;
         }
 
+        // Its studiomdl may be missing when another is chosen in Settings (SourceExporter.CustomStudioMdl).
         public static bool IsInstall(string folder) =>
-            !string.IsNullOrWhiteSpace(folder) && File.Exists(Path.Combine(folder, "bin", "studiomdl.exe")) &&
-            File.Exists(Path.Combine(folder, "garrysmod", "garrysmod_dir.vpk"));
+            !string.IsNullOrWhiteSpace(folder) && File.Exists(Path.Combine(folder, "garrysmod", "garrysmod_dir.vpk"));
 
         // An explicit folder first, then every Steam library.
         public static GarrysModInstall Find(string preferred = null)
@@ -347,6 +347,98 @@ namespace Rbx2Source.Export
         }
     }
 
+    // One of Counter-Strike: Source's eight player models, whose model an export replaces. Its first-person hands are part of
+    // each weapon's viewmodel, so they stay the game's.
+    public sealed class CssCharacter
+    {
+        public string Name { get; }
+        // models/player/<Key>.mdl
+        public string Key { get; }
+        public string Team { get; }
+
+        private CssCharacter(string name, string key, string team)
+        {
+            Name = name;
+            Key = key;
+            Team = team;
+        }
+
+        public string Model => "player/" + Key + ".mdl";
+        public string Label => Name + " (" + Team + ")";
+
+        public static IReadOnlyList<CssCharacter> All { get; } = new[]
+        {
+            new CssCharacter("Phoenix Connexion", "t_phoenix", "T"),
+            new CssCharacter("Elite Crew", "t_leet", "T"),
+            new CssCharacter("Arctic Avengers", "t_arctic", "T"),
+            new CssCharacter("Guerilla Warfare", "t_guerilla", "T"),
+            new CssCharacter("Seal Team 6", "ct_urban", "CT"),
+            new CssCharacter("GSG-9", "ct_gsg9", "CT"),
+            new CssCharacter("SAS", "ct_sas", "CT"),
+            new CssCharacter("GIGN", "ct_gign", "CT")
+        };
+
+        public static CssCharacter Find(string key) => All.FirstOrDefault(c => c.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
+    }
+
+    // A Counter-Strike: Source install: each player model's skeleton, attachments, IK chains, hitboxes and ragdoll limits,
+    // read from the game's VPKs, and its model compiler when it has one (bin or bin\x64).
+    public sealed class CssInstall
+    {
+        public string Folder { get; }
+        public string StudioMdl => Tool("studiomdl.exe");
+        // The studiomdl that compiles the export: the game's own, or another Source 2013 game's (set by the exporter).
+        public string Compiler { get; set; }
+
+        public string Tool(string name) =>
+            new[] { Path.Combine(Folder, "bin", name), Path.Combine(Folder, "bin", "x64", name) }.FirstOrDefault(File.Exists) ?? Path.Combine(Folder, "bin", name);
+
+        // Valve's packs, highest priority first as in cstrike/gameinfo.txt.
+        private static readonly string[] Packs = { @"cstrike\cstrike_pak_dir.vpk", @"hl2\hl2_textures_dir.vpk", @"hl2\hl2_misc_dir.vpk" };
+        private IEnumerable<string> PackFiles => Packs.Select(p => Path.Combine(Folder, p.Replace('\\', Path.DirectorySeparatorChar))).Where(File.Exists);
+        public IEnumerable<string> Content => PackFiles.Select(f => f.Replace("_dir.vpk", ".vpk"))
+            .Concat(new[] { "cstrike", "hl2" }.Select(f => Path.Combine(Folder, f)).Where(Directory.Exists));
+        public string CustomFolder => Path.Combine(Folder, "cstrike", "custom");
+
+        private CssInstall(string folder)
+        {
+            Folder = folder;
+        }
+
+        public static bool IsInstall(string folder) =>
+            !string.IsNullOrWhiteSpace(folder) && File.Exists(Path.Combine(folder, "cstrike", "cstrike_pak_dir.vpk"));
+
+        public static CssInstall Find()
+        {
+            foreach (string library in GarrysModInstall.SteamLibraries())
+            {
+                string folder = Path.Combine(library, "steamapps", "common", "Counter-Strike Source");
+                if (IsInstall(folder))
+                    return new CssInstall(folder);
+            }
+            return null;
+        }
+
+        private List<Vpk> vpks;
+
+        public byte[] ReadFile(string path)
+        {
+            // Only Valve's own packs: loose files in cstrike/custom may be someone's mod.
+            vpks = vpks ?? PackFiles.Select(f => new Vpk(f)).ToList();
+            return vpks.Select(v => v.Read(path)).FirstOrDefault(data => data != null)
+                ?? throw new FileNotFoundException("Counter-Strike: Source is missing " + path + ". Verify its files in Steam.");
+        }
+
+        private readonly Dictionary<string, ValvePlayer> players = new Dictionary<string, ValvePlayer>(StringComparer.Ordinal);
+
+        public ValvePlayer Player(CssCharacter character)
+        {
+            if (!players.TryGetValue(character.Key, out ValvePlayer player))
+                players[character.Key] = player = ValvePlayer.ReadCssPlayer(this, character);
+            return player;
+        }
+    }
+
     // Valve pack file (VPK v1/v2) directory reader.
     public sealed class Vpk
     {
@@ -540,6 +632,24 @@ namespace Rbx2Source.Export
             viewModel.IncludeModels.AddRange(Mdl.Includes(arms));
             viewModel.Rename(name => name == "root" ? Tf2Bones.ToValve("bip_spine_3") : Tf2Bones.ToValve(name));
             player.ViewModel = viewModel;
+            return player;
+        }
+
+        // A Counter-Strike: Source player model, like a survivor: the skeleton of the animation model it includes (its shared
+        // player animations), with the model's own attachments, IK chains, ragdoll limits and hitboxes (the head's group 1
+        // takes headshots).
+        internal static ValvePlayer ReadCssPlayer(CssInstall install, CssCharacter character)
+        {
+            string path = "models/" + character.Model;
+            byte[] model = install.ReadFile(path);
+            List<string> includes = Mdl.Includes(model);
+            string animations = includes.FirstOrDefault(p => Path.GetFileName(p).IndexOf("anim", StringComparison.OrdinalIgnoreCase) >= 0)
+                ?? includes.FirstOrDefault(p => Path.GetFileName(p).IndexOf("shared", StringComparison.OrdinalIgnoreCase) >= 0)
+                ?? includes.FirstOrDefault()
+                ?? throw new InvalidDataException(character.Name + "'s model includes no animation model, so a replacement could not take its animations.");
+            ValvePlayer player = ReadWithAnimations(install.ReadFile, path, model, animations);
+            player.Hitboxes.AddRange(Mdl.Hitboxes(model));
+            player.UseZUp();
             return player;
         }
 

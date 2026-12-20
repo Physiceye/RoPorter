@@ -100,6 +100,9 @@ namespace Rbx2Source.Export
             new System.Collections.Concurrent.ConcurrentDictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
 
         // A face of Roblox's default sky (bk, dn, ft, lf, rt, up).
+        // Roblox's surface atlas (studs, glue, inlets, universal), from the client's studs.dds (PartSurfaces).
+        public static byte[] SurfaceAtlas() => Read("surfaces/studs.png");
+
         public static byte[] DefaultSky(string face) => Read("sky/sky512_" + face + ".jpg");
 
         // An rbxasset:// file shipped with RoPorter, or null.

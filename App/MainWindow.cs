@@ -30,14 +30,15 @@ namespace Rbx2Source
         public const string DefaultApiBase = "https://api.physiceye.com";
         // Source 2 (ExportFormat.Source2, icon "source2.png") is left out of the list for now.
         private static readonly ExportFormat[] Formats = { ExportFormat.Glb, ExportFormat.Gltf, ExportFormat.Fbx, ExportFormat.GarrysMod, ExportFormat.SourceFilmmaker,
-            ExportFormat.TowerUnite, ExportFormat.Deadlock, ExportFormat.Left4Dead2, ExportFormat.TeamFortress2 };
-        private static readonly string[] FormatNames = { "GLB", "glTF", "FBX", "Garry's Mod", "Source Filmmaker", "Tower Unite", "Deadlock", "Left 4 Dead 2", "Team Fortress 2" };
+            ExportFormat.TowerUnite, ExportFormat.Deadlock, ExportFormat.Left4Dead2, ExportFormat.TeamFortress2, ExportFormat.CounterStrikeSource };
+        private static readonly string[] FormatNames = { "GLB", "glTF", "FBX", "Garry's Mod", "Source Filmmaker", "Tower Unite", "Deadlock", "Left 4 Dead 2", "Team Fortress 2",
+            "Counter-Strike: Source" };
         // Model files share one icon; each game has its Steam icon.
-        private static readonly string[] FormatIcons = { "mesh_icon.png", "mesh_icon.png", "mesh_icon.png", "gmod.tga", "sfm.tga", "towerunite.tga", "deadlock.tga", "l4d2.tga", "TF2.tga" };
+        private static readonly string[] FormatIcons = { "mesh_icon.png", "mesh_icon.png", "mesh_icon.png", "gmod.tga", "sfm.tga", "towerunite.tga", "deadlock.tga", "l4d2.tga", "TF2.tga", "css.tga" };
         private const string FolderSetting = "folder", DarkModeSetting = "darkmode", CacheSetting = "cache", CloudKeySetting = "cloudkey", HeroSetting = "deadlockhero",
-            SurvivorSetting = "l4d2survivor", ClassSetting = "tf2class";
+            SurvivorSetting = "l4d2survivor", ClassSetting = "tf2class", CssSetting = "csscharacter", StudioMdlSetting = "studiomdl";
         private static readonly string[] SettingNames = new[] { FolderSetting, DarkModeSetting, "singletexture", "vrchat", "facetracking", "connectjoints", "discord", "mood", "ownfolder",
-            CacheSetting, CloudKeySetting, HeroSetting, SurvivorSetting, ClassSetting, "r6leftarm", "r6rightarm", "r6leftleg", "r6rightleg", "r6torso", "r6head", ShareLikesSetting }
+            CacheSetting, CloudKeySetting, HeroSetting, SurvivorSetting, ClassSetting, CssSetting, StudioMdlSetting, "firstpersonhands", "gmodnpcs", "r6leftarm", "r6rightarm", "r6leftleg", "r6rightleg", "r6torso", "r6head", ShareLikesSetting }
             .Concat(Formats.Select(FolderSettingFor)).Distinct().ToArray();
 
         // The output folder is remembered per format: FBX, GLB and glTF share the "folder" setting, and each game has its own
@@ -94,6 +95,12 @@ namespace Rbx2Source
         {
             Width = 170, IsVisible = false, PlaceholderText = "Class to replace",
             ItemsSource = Tf2Class.All.Select(playerClass => playerClass.Name).ToList()
+        };
+        // The Counter-Strike: Source player model the avatar replaces.
+        private readonly ComboBox cssCharacter = new ComboBox
+        {
+            Width = 190, IsVisible = false, PlaceholderText = "Player model to replace",
+            ItemsSource = CssCharacter.All.Select(character => character.Label).ToList()
         };
         private readonly TextBox input = new TextBox();
         private readonly TextBlock inputLabel = new TextBlock { Text = "User ID:", VerticalAlignment = VerticalAlignment.Center };
@@ -187,13 +194,15 @@ namespace Rbx2Source
         private bool IsDeadlock => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.Deadlock;
         private bool IsL4d2 => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.Left4Dead2;
         private bool IsTf2 => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.TeamFortress2;
+        private bool IsCss => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.CounterStrikeSource;
         // Deadlock replaces a hero and Left 4 Dead 2 a survivor, so they take avatars and bundles only; Team Fortress 2 replaces a
         // class with those, and builds maps from places.
         // Which export types each format takes: Deadlock replaces a hero, so only avatars and bundles; every other format takes
         // anything (an avatar or bundle replaces a Left 4 Dead 2 survivor or Team Fortress 2 class, anything else becomes a map
         // prop there, and a place a Team Fortress 2 map), except places in Left 4 Dead 2, which has no map export.
         private static bool Supported(int type, ExportFormat format) =>
-            format == ExportFormat.Deadlock ? type == 0 || type == BundleType || type == OutfitType : !(format == ExportFormat.Left4Dead2 && type == PlaceType);
+            format == ExportFormat.Deadlock ? type == 0 || type == BundleType || type == OutfitType
+            : !((format == ExportFormat.Left4Dead2 || format == ExportFormat.CounterStrikeSource) && type == PlaceType);
         private bool TypeAllowed(int type) => Supported(type, Formats[Math.Max(0, exportFormat.SelectedIndex)]);
         private bool FormatAllowed(int format) => Supported(Math.Max(0, exportType.SelectedIndex), Formats[format]);
         private static int InputSlot(int type) => type == ModelType || type == PlaceType || type == MeshType ? type : 0;
@@ -357,7 +366,7 @@ namespace Rbx2Source
             Grid.SetRowSpan(previewFrame, 6);
             Place(previewFrame, 0, 2);
             var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-            foreach (Control control in new Control[] { exportFormat, deadlockHero, l4d2Survivor, tf2Class, export, upload, cancel, openFolder, r6PartsButton })
+            foreach (Control control in new Control[] { exportFormat, deadlockHero, l4d2Survivor, tf2Class, cssCharacter, export, upload, cancel, openFolder, r6PartsButton })
             {
                 control.Margin = new Thickness(0, 0, 6, 0);
                 actions.Children.Add(control);
@@ -429,6 +438,49 @@ namespace Rbx2Source
                 ToolTip.SetShowOnDisabled(box, true);
             ToolTip.SetTip(ownFolder, "Each export gets a folder named after the avatar or item. Off, exports go straight into the output folder, " +
                 "so many can be collected in one.\nGarry's Mod: they become one addon. If the output folder is Garry's Mod's addons folder, that addon is addons/RoPorter.");
+
+            // Any studiomdl in place of the games' own: StudioMDL-CE (no 32-material limit), or one from another install.
+            page.Children.Add(Heading("Model compiler"));
+            page.Children.Add(new TextBlock { Text = "Your own studiomdl.exe (optional):" });
+            var studioMdl = new TextBox { Width = 420, HorizontalAlignment = HorizontalAlignment.Left, PlaceholderText = "Empty: each game's own studiomdl" };
+            var chooseStudioMdl = new Button { Content = "Browse..." };
+            var clearStudioMdl = new Button { Content = "Use the game's" };
+            page.Children.Add(studioMdl);
+            page.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Children = { chooseStudioMdl, clearStudioMdl } });
+            studioMdl.Text = Saved.TryGetValue(StudioMdlSetting, out string savedStudioMdl) ? savedStudioMdl : "";
+            SourceExporter.CustomStudioMdl = studioMdl.Text;
+            studioMdl.TextChanged += (sender, args) =>
+            {
+                string path = (studioMdl.Text ?? "").Trim().Trim('"');
+                SourceExporter.CustomStudioMdl = path;
+                SaveSetting(StudioMdlSetting, path);
+            };
+            chooseStudioMdl.Click += async (sender, args) =>
+            {
+                var options = new FilePickerOpenOptions
+                {
+                    Title = "Choose studiomdl", AllowMultiple = false,
+                    FileTypeFilter = new[] { new FilePickerFileType("studiomdl") { Patterns = new[] { "studiomdl*.exe", "studiomdl*" } },
+                        new FilePickerFileType("All files") { Patterns = new[] { "*" } } }
+                };
+                string current = (studioMdl.Text ?? "").Trim();
+                try
+                {
+                    if (current.Length > 0 && Directory.Exists(Path.GetDirectoryName(current)))
+                        options.SuggestedStartLocation = await StorageProvider.TryGetFolderFromPathAsync(Path.GetDirectoryName(current));
+                }
+                catch (ArgumentException)
+                {
+                }
+                var files = await StorageProvider.OpenFilePickerAsync(options);
+                if (files.Count > 0 && files[0].TryGetLocalPath() is string path)
+                    studioMdl.Text = path;
+            };
+            clearStudioMdl.Click += (sender, args) => studioMdl.Text = "";
+            ToolTip.SetTip(studioMdl, "A studiomdl.exe to compile every Source model with (Garry's Mod, Source Filmmaker, Left 4 Dead 2, Team Fortress 2, " +
+                "Counter-Strike: Source, and map props), instead of each game's own.\n" +
+                "For example StudioMDL-CE, which compiles models with more than 32 materials. Leave it empty to use the game's.\n" +
+                "The game itself must still be installed: RoPorter reads its player skeleton and animations from it.");
 
             page.Children.Add(Heading("Content cache"));
             page.Children.Add(cacheContent);
@@ -505,6 +557,7 @@ namespace Rbx2Source
                 textureLabel.IsVisible = textureInput.IsVisible = IsMesh;
                 l4d2Survivor.IsVisible = IsL4d2 && IsAvatarLike;
                 tf2Class.IsVisible = IsTf2 && IsAvatarLike;
+                cssCharacter.IsVisible = IsCss && IsAvatarLike;
                 // Formats this type can't go to are greyed out, as types are for the chosen format; the format falls back to GLB.
                 for (int format = 0; format < FormatNames.Length; format++)
                     if (exportFormat.ContainerFromIndex(format) is Control option)
@@ -583,8 +636,10 @@ namespace Rbx2Source
                 deadlockHero.IsVisible = IsDeadlock;
                 l4d2Survivor.IsVisible = IsL4d2 && IsAvatarLike;
                 tf2Class.IsVisible = IsTf2 && IsAvatarLike;
-                // Deadlock, Left 4 Dead 2 and Team Fortress 2 mods don't go on the Workshop; the hero, survivor or class list takes the button's place.
-                upload.IsVisible = !IsDeadlock && !IsL4d2 && !IsTf2;
+                cssCharacter.IsVisible = IsCss && IsAvatarLike;
+                // Deadlock, Left 4 Dead 2, Team Fortress 2 and Counter-Strike: Source mods don't go on the Workshop; the hero,
+                // survivor, class or player model list takes the button's place.
+                upload.IsVisible = !IsDeadlock && !IsL4d2 && !IsTf2 && !IsCss;
                 UpdateScale(false);
                 for (int type = 0; type < TypeNames.Length; type++)
                     if (exportType.ContainerFromIndex(type) is Control item)
@@ -607,6 +662,13 @@ namespace Rbx2Source
             {
                 if (tf2Class.SelectedIndex >= 0)
                     SaveSetting(ClassSetting, Tf2Class.All[tf2Class.SelectedIndex].Key);
+            };
+            if (Saved.TryGetValue(CssSetting, out string savedCharacter))
+                cssCharacter.SelectedIndex = CssCharacter.All.ToList().FindIndex(character => character.Key == savedCharacter);
+            cssCharacter.SelectionChanged += (sender, args) =>
+            {
+                if (cssCharacter.SelectedIndex >= 0)
+                    SaveSetting(CssSetting, CssCharacter.All[cssCharacter.SelectedIndex].Key);
             };
             deadlockHero.SelectionChanged += (sender, args) =>
             {
@@ -1390,8 +1452,17 @@ namespace Rbx2Source
                 string playerClass = format == ExportFormat.TeamFortress2 && avatar && tf2Class.SelectedIndex >= 0 ? Tf2Class.All[tf2Class.SelectedIndex].Key : null;
                 if (format == ExportFormat.TeamFortress2 && avatar && playerClass == null)
                     throw new InvalidDataException("Choose the class to replace.");
+                string character = format == ExportFormat.CounterStrikeSource && avatar && cssCharacter.SelectedIndex >= 0 ? CssCharacter.All[cssCharacter.SelectedIndex].Key : null;
+                if (format == ExportFormat.CounterStrikeSource && avatar && character == null)
+                    throw new InvalidDataException("Choose the player model to replace.");
                 string folder = Path.GetFullPath(outputFolder.Text ?? "");
                 SaveSetting(FolderSettingFor(format), folder);
+                bool compiled = format == ExportFormat.GarrysMod || format == ExportFormat.SourceFilmmaker || format == ExportFormat.Left4Dead2 ||
+                    format == ExportFormat.TeamFortress2 || format == ExportFormat.CounterStrikeSource;
+                if (compiled && !string.IsNullOrWhiteSpace(SourceExporter.CustomStudioMdl) && !File.Exists(SourceExporter.CustomStudioMdl))
+                    AppendLog("The studiomdl chosen in Settings was not found (" + SourceExporter.CustomStudioMdl + "); the game's own is used.");
+                else if (compiled && !string.IsNullOrWhiteSpace(SourceExporter.CustomStudioMdl))
+                    AppendLog("Compiling Source models with " + SourceExporter.CustomStudioMdl + ".");
                 var progress = new Progress<string>(AppendLog);
                 string customName = string.IsNullOrWhiteSpace(exportName.Text) ? null : exportName.Text.Trim();
                 string name = customName ?? loadedName ?? selection;
@@ -1409,7 +1480,7 @@ namespace Rbx2Source
                 CancellationToken token = cancellation.Token;
                 // Off the UI thread: building and compiling take a while.
                 string path = await Task.Run(() => downloader.ExportAsync(id, avatar, "", folder, progress, token, format,
-                    avatar && faces, vrchat, single, size, avatar && joints, bundle, mood, own, modelFile, r6, hero, customName, survivor, playerClass, hands, avatar && npcs, meshId, textureId));
+                    avatar && faces, vrchat, single, size, avatar && joints, bundle, mood, own, modelFile, r6, hero, customName, survivor, playerClass, hands, avatar && npcs, meshId, textureId, character));
                 AppendLog("Export complete: " + path);
                 RecordExport(path, downloader.ExportFolder, id, format, name);
                 ShowPresence("Exported " + name, "To " + FormatNames[exportFormat.SelectedIndex]);
@@ -1553,7 +1624,7 @@ namespace Rbx2Source
 
         private void SetBusy(bool busy)
         {
-            foreach (Control control in new Control[] { exportType, exportFormat, deadlockHero, l4d2Survivor, tf2Class, input, openModel, textureInput, exportName, outputFolder, browse, ownFolder, scale })
+            foreach (Control control in new Control[] { exportType, exportFormat, deadlockHero, l4d2Survivor, tf2Class, cssCharacter, input, openModel, textureInput, exportName, outputFolder, browse, ownFolder, scale })
                 control.IsEnabled = !busy;
             export.IsEnabled = !busy && loaded;
             UpdateFaceOptions(busy);
@@ -1589,7 +1660,14 @@ namespace Rbx2Source
                 ShowPresence((existing.HasValue ? "Updated " : "Uploaded ") + (loadedName ?? Path.GetFileName(folder)), "On the Steam Workshop");
                 string page = "https://steamcommunity.com/sharedfiles/filedetails/?id=" + id;
                 AppendLog((existing.HasValue ? "Workshop item updated: " : "Uploaded to the Workshop: ") + page);
-                if (await Dialogs.Ask(this, (existing.HasValue ? "The Workshop item was updated." : "The addon was uploaded.") + "\n\nOpen its Workshop page?", "Upload to Workshop"))
+                // Steam creates every new item hidden, which read as a failed upload ("it says hidden addon"). Subscribing to
+                // a hidden item still works for its owner; others see it once its visibility is changed on its page.
+                const string hiddenNote = "New Workshop items start hidden: only you can see it. To share it, open its page and " +
+                    "change Visibility (under Owner Controls) to Public or Friends-only. Steam may also ask you to accept the " +
+                    "Workshop agreement first.";
+                if (!existing.HasValue)
+                    AppendLog(hiddenNote);
+                if (await Dialogs.Ask(this, (existing.HasValue ? "The Workshop item was updated." : "The addon was uploaded.\n\n" + hiddenNote) + "\n\nOpen its Workshop page?", "Upload to Workshop"))
                     await OpenAsync(page);
             }
             catch (OperationCanceledException)
@@ -1616,7 +1694,7 @@ namespace Rbx2Source
             // The game formats bake the face's mood into the mesh instead of keeping shape keys.
             bool avatar = IsAvatarLike && chosen != ExportFormat.GarrysMod && chosen != ExportFormat.SourceFilmmaker &&
                 chosen != ExportFormat.TowerUnite && chosen != ExportFormat.Source2 && chosen != ExportFormat.Deadlock && chosen != ExportFormat.Left4Dead2 &&
-                chosen != ExportFormat.TeamFortress2;
+                chosen != ExportFormat.TeamFortress2 && chosen != ExportFormat.CounterStrikeSource;
             vrchatShapes.IsEnabled = !busy && avatar;
             faceTracking.IsEnabled = !busy && avatar;
             // Joint blending applies to avatars and bundles in every format.
