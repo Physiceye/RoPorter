@@ -1140,7 +1140,7 @@ namespace Rbx2Source.Export
             bool vrchatShapes = true, bool singleTexture = false, float scale = 1, bool connectJoints = false, BundleInfo bundle = null,
             bool applyMood = true, bool ownFolder = true, string modelFile = null, IReadOnlyDictionary<BodyPart, string> r6Attachments = null, string deadlockHero = null,
             string exportName = null, string l4d2Survivor = null, string tf2Class = null, bool firstPersonHands = true, bool npcs = false,
-            long? meshId = null, long? textureId = null, string cssCharacter = null)
+            long? meshId = null, long? textureId = null, string cssCharacter = null, string gtaVDonor = null)
         {
             // Deadlock's animations turn hands and feet far more than other games': a limb hung from one swings wildly.
             if (format == ExportFormat.Deadlock)
@@ -1168,6 +1168,13 @@ namespace Rbx2Source.Export
             {
                 towerUnite = TowerUniteInstall.Find() ?? throw new InvalidDataException(
                     "Tower Unite was not found. Install it through Steam: player models are rigged to the skeleton in its Workshop SDK.");
+                singleTexture = true;
+            }
+            // A GTA V add-on ped is built on a ped exported from the user's game, with the whole avatar on one texture.
+            GtaVDonor donor = null;
+            if (format == ExportFormat.GtaVLegacy && avatar)
+            {
+                donor = GtaVDonor.Open(gtaVDonor);
                 singleTexture = true;
             }
             if (!(scale >= MinimumScale && scale <= 1))
@@ -1647,7 +1654,8 @@ namespace Rbx2Source.Export
                 string fileName = name + (format == ExportFormat.Glb ? ".glb" : format == ExportFormat.Gltf ? ".gltf" : ".fbx");
                 if (scale < 1)
                     progress?.Report("Scale: " + scale.ToString("0.##", CultureInfo.InvariantCulture) + " of full size.");
-                bool game = format == ExportFormat.TowerUnite || format == ExportFormat.Source2 || format == ExportFormat.Deadlock;
+                bool game = format == ExportFormat.TowerUnite || format == ExportFormat.Source2 || format == ExportFormat.Deadlock ||
+                    format == ExportFormat.GtaVLegacy;
                 if (!source && !game)
                     progress?.Report("Writing " + format.ToString().ToUpperInvariant() + ": " + model.Triangles.Count + " triangles...");
                 if (format == ExportFormat.SourceFilmmaker)
@@ -1806,6 +1814,10 @@ namespace Rbx2Source.Export
                     // The game's files are written beside the model with their own names; the downloads are no longer needed.
                     fileName = format == ExportFormat.Deadlock
                         ? DeadlockExporter.Export(new ExportScene(model, rig, face, scale), textures, staging, name, deadlockHero, username ?? name, head, portrait, progress, cancellation)
+                        : donor != null
+                        ? GtaVPedExporter.Export(new ExportScene(model, rig, face, scale), textures, staging, name, donor, progress, cancellation)
+                        : format == ExportFormat.GtaVLegacy
+                        ? GtaVExporter.Export(new ExportScene(model, rig, face, scale), textures, staging, name, progress, cancellation)
                         : format == ExportFormat.TowerUnite
                         ? TowerUniteExporter.Export(new ExportScene(model, rig, face, scale), textures, maps, staging, name, towerUnite, progress, cancellation)
                         : Source2Exporter.Export(new ExportScene(model, rig, face, scale), textures, maps, staging, name, progress, cancellation);

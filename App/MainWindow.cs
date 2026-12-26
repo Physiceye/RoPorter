@@ -30,15 +30,16 @@ namespace Rbx2Source
         public const string DefaultApiBase = "https://api.physiceye.com";
         // Source 2 (ExportFormat.Source2, icon "source2.png") is left out of the list for now.
         private static readonly ExportFormat[] Formats = { ExportFormat.Glb, ExportFormat.Gltf, ExportFormat.Fbx, ExportFormat.GarrysMod, ExportFormat.SourceFilmmaker,
-            ExportFormat.TowerUnite, ExportFormat.Deadlock, ExportFormat.Left4Dead2, ExportFormat.TeamFortress2, ExportFormat.CounterStrikeSource };
+            ExportFormat.TowerUnite, ExportFormat.Deadlock, ExportFormat.Left4Dead2, ExportFormat.TeamFortress2, ExportFormat.CounterStrikeSource, ExportFormat.GtaVLegacy };
         private static readonly string[] FormatNames = { "GLB", "glTF", "FBX", "Garry's Mod", "Source Filmmaker", "Tower Unite", "Deadlock", "Left 4 Dead 2", "Team Fortress 2",
-            "Counter-Strike: Source" };
+            "Counter-Strike: Source", "GTA V Legacy" };
         // Model files share one icon; each game has its Steam icon.
-        private static readonly string[] FormatIcons = { "mesh_icon.png", "mesh_icon.png", "mesh_icon.png", "gmod.tga", "sfm.tga", "towerunite.tga", "deadlock.tga", "l4d2.tga", "TF2.tga", "css.tga" };
+        private static readonly string[] FormatIcons = { "mesh_icon.png", "mesh_icon.png", "mesh_icon.png", "gmod.tga", "sfm.tga", "towerunite.tga", "deadlock.tga", "l4d2.tga", "TF2.tga", "css.tga", "mesh_icon.png" };
         private const string FolderSetting = "folder", DarkModeSetting = "darkmode", CacheSetting = "cache", CloudKeySetting = "cloudkey", HeroSetting = "deadlockhero",
-            SurvivorSetting = "l4d2survivor", ClassSetting = "tf2class", CssSetting = "csscharacter", StudioMdlSetting = "studiomdl";
+            SurvivorSetting = "l4d2survivor", ClassSetting = "tf2class", CssSetting = "csscharacter", StudioMdlSetting = "studiomdl",
+            DonorSetting = "gtavdonor";
         private static readonly string[] SettingNames = new[] { FolderSetting, DarkModeSetting, "singletexture", "vrchat", "facetracking", "connectjoints", "discord", "mood", "ownfolder",
-            CacheSetting, CloudKeySetting, HeroSetting, SurvivorSetting, ClassSetting, CssSetting, StudioMdlSetting, "firstpersonhands", "gmodnpcs", "r6leftarm", "r6rightarm", "r6leftleg", "r6rightleg", "r6torso", "r6head", ShareLikesSetting }
+            CacheSetting, CloudKeySetting, HeroSetting, SurvivorSetting, ClassSetting, CssSetting, StudioMdlSetting, DonorSetting, "firstpersonhands", "gmodnpcs", "r6leftarm", "r6rightarm", "r6leftleg", "r6rightleg", "r6torso", "r6head", ShareLikesSetting }
             .Concat(Formats.Select(FolderSettingFor)).Distinct().ToArray();
 
         // The output folder is remembered per format: FBX, GLB and glTF share the "folder" setting, and each game has its own
@@ -97,6 +98,8 @@ namespace Rbx2Source
             ItemsSource = Tf2Class.All.Select(playerClass => playerClass.Name).ToList()
         };
         // The Counter-Strike: Source player model the avatar replaces.
+        // The GTA V ped that add-on peds are built on (GtaVDonor).
+        private readonly Button donorPed = new Button { Content = "Donor ped...", IsVisible = false };
         private readonly ComboBox cssCharacter = new ComboBox
         {
             Width = 190, IsVisible = false, PlaceholderText = "Player model to replace",
@@ -191,6 +194,7 @@ namespace Rbx2Source
         private bool IsFile => IsModel || IsPlace;
         private bool IsMesh => exportType.SelectedIndex == MeshType;
         private bool IsAvatarLike => exportType.SelectedIndex == 0 || IsBundle;
+        private bool IsGtaV => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.GtaVLegacy;
         private bool IsDeadlock => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.Deadlock;
         private bool IsL4d2 => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.Left4Dead2;
         private bool IsTf2 => Formats[Math.Max(0, exportFormat.SelectedIndex)] == ExportFormat.TeamFortress2;
@@ -366,7 +370,7 @@ namespace Rbx2Source
             Grid.SetRowSpan(previewFrame, 6);
             Place(previewFrame, 0, 2);
             var actions = new WrapPanel { Orientation = Orientation.Horizontal };
-            foreach (Control control in new Control[] { exportFormat, deadlockHero, l4d2Survivor, tf2Class, cssCharacter, export, upload, cancel, openFolder, r6PartsButton })
+            foreach (Control control in new Control[] { exportFormat, deadlockHero, l4d2Survivor, tf2Class, cssCharacter, donorPed, export, upload, cancel, openFolder, r6PartsButton })
             {
                 control.Margin = new Thickness(0, 0, 6, 0);
                 actions.Children.Add(control);
@@ -555,6 +559,7 @@ namespace Rbx2Source
                 shownType = exportType.SelectedIndex;
                 openModel.IsVisible = IsFile;
                 textureLabel.IsVisible = textureInput.IsVisible = IsMesh;
+                donorPed.IsVisible = IsGtaV && IsAvatarLike;
                 l4d2Survivor.IsVisible = IsL4d2 && IsAvatarLike;
                 tf2Class.IsVisible = IsTf2 && IsAvatarLike;
                 cssCharacter.IsVisible = IsCss && IsAvatarLike;
@@ -639,7 +644,8 @@ namespace Rbx2Source
                 cssCharacter.IsVisible = IsCss && IsAvatarLike;
                 // Deadlock, Left 4 Dead 2, Team Fortress 2 and Counter-Strike: Source mods don't go on the Workshop; the hero,
                 // survivor, class or player model list takes the button's place.
-                upload.IsVisible = !IsDeadlock && !IsL4d2 && !IsTf2 && !IsCss;
+                donorPed.IsVisible = IsGtaV && IsAvatarLike;
+                upload.IsVisible = !IsDeadlock && !IsL4d2 && !IsTf2 && !IsCss && !IsGtaV;
                 UpdateScale(false);
                 for (int type = 0; type < TypeNames.Length; type++)
                     if (exportType.ContainerFromIndex(type) is Control item)
@@ -669,6 +675,19 @@ namespace Rbx2Source
             {
                 if (cssCharacter.SelectedIndex >= 0)
                     SaveSetting(CssSetting, CssCharacter.All[cssCharacter.SelectedIndex].Key);
+            };
+            void ShowDonor() => ToolTip.SetTip(donorPed, "The .yft.xml of a male GTA V ped exported with CodeWalker, with its .ydd.xml beside it." +
+                (Saved.TryGetValue(DonorSetting, out string donor) && donor.Length > 0 ? "\nChosen: " + donor : ""));
+            ShowDonor();
+            donorPed.Click += async (sender, args) =>
+            {
+                var options = new FilePickerOpenOptions { Title = "Choose the donor ped's .yft.xml", AllowMultiple = false };
+                var files = await StorageProvider.OpenFilePickerAsync(options);
+                if (files.Count > 0 && files[0].TryGetLocalPath() is string path)
+                {
+                    SaveSetting(DonorSetting, path);
+                    ShowDonor();
+                }
             };
             deadlockHero.SelectionChanged += (sender, args) =>
             {
@@ -1477,10 +1496,11 @@ namespace Rbx2Source
                 long? textureId = IsMesh && !string.IsNullOrWhiteSpace(textureInput.Text) ? long.Parse(textureInput.Text.Trim(), CultureInfo.InvariantCulture) : (long?)null;
                 long id = modelFile != null ? 0 : meshId ?? bundle?.Id ?? await downloader.ResolveIdAsync(selection, avatar, cancellation.Token);
                 var r6 = R6Attachments();
+                string donorYft = format == ExportFormat.GtaVLegacy && avatar && Saved.TryGetValue(DonorSetting, out string chosenDonor) ? chosenDonor : null;
                 CancellationToken token = cancellation.Token;
                 // Off the UI thread: building and compiling take a while.
                 string path = await Task.Run(() => downloader.ExportAsync(id, avatar, "", folder, progress, token, format,
-                    avatar && faces, vrchat, single, size, avatar && joints, bundle, mood, own, modelFile, r6, hero, customName, survivor, playerClass, hands, avatar && npcs, meshId, textureId, character));
+                    avatar && faces, vrchat, single, size, avatar && joints, bundle, mood, own, modelFile, r6, hero, customName, survivor, playerClass, hands, avatar && npcs, meshId, textureId, character, donorYft));
                 AppendLog("Export complete: " + path);
                 RecordExport(path, downloader.ExportFolder, id, format, name);
                 ShowPresence("Exported " + name, "To " + FormatNames[exportFormat.SelectedIndex]);
@@ -1624,7 +1644,7 @@ namespace Rbx2Source
 
         private void SetBusy(bool busy)
         {
-            foreach (Control control in new Control[] { exportType, exportFormat, deadlockHero, l4d2Survivor, tf2Class, cssCharacter, input, openModel, textureInput, exportName, outputFolder, browse, ownFolder, scale })
+            foreach (Control control in new Control[] { exportType, exportFormat, deadlockHero, l4d2Survivor, tf2Class, cssCharacter, donorPed, input, openModel, textureInput, exportName, outputFolder, browse, ownFolder, scale })
                 control.IsEnabled = !busy;
             export.IsEnabled = !busy && loaded;
             UpdateFaceOptions(busy);
@@ -1694,7 +1714,7 @@ namespace Rbx2Source
             // The game formats bake the face's mood into the mesh instead of keeping shape keys.
             bool avatar = IsAvatarLike && chosen != ExportFormat.GarrysMod && chosen != ExportFormat.SourceFilmmaker &&
                 chosen != ExportFormat.TowerUnite && chosen != ExportFormat.Source2 && chosen != ExportFormat.Deadlock && chosen != ExportFormat.Left4Dead2 &&
-                chosen != ExportFormat.TeamFortress2 && chosen != ExportFormat.CounterStrikeSource;
+                chosen != ExportFormat.TeamFortress2 && chosen != ExportFormat.CounterStrikeSource && chosen != ExportFormat.GtaVLegacy;
             vrchatShapes.IsEnabled = !busy && avatar;
             faceTracking.IsEnabled = !busy && avatar;
             // Joint blending applies to avatars and bundles in every format.
@@ -1702,7 +1722,7 @@ namespace Rbx2Source
             applyMood.IsEnabled = !busy && IsAvatarLike;
             // Deadlock and Tower Unite avatars always merge into one texture, and Garry's Mod and Team Fortress 2 maps keep
             // the place's own materials.
-            singleTexture.IsEnabled = !busy && chosen != ExportFormat.Deadlock && !(chosen == ExportFormat.TowerUnite && IsAvatarLike) &&
+            singleTexture.IsEnabled = !busy && chosen != ExportFormat.Deadlock && !(chosen == ExportFormat.GtaVLegacy && IsAvatarLike) && !(chosen == ExportFormat.TowerUnite && IsAvatarLike) &&
                 !(IsPlace && (chosen == ExportFormat.GarrysMod || chosen == ExportFormat.TeamFortress2));
             // First-person hands are made for the games with viewmodel arms; NPCs only for Garry's Mod.
             firstPersonHands.IsEnabled = !busy && IsAvatarLike && (chosen == ExportFormat.GarrysMod || chosen == ExportFormat.Left4Dead2 ||
