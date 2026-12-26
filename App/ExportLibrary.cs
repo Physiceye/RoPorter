@@ -150,6 +150,7 @@ namespace Rbx2Source
                 case ".gltf": return "glTF";
                 case ".fbx": return "FBX";
                 case ".dae": return "Tower Unite";
+                case ".xml": return file.EndsWith(".ydr.xml", StringComparison.OrdinalIgnoreCase) ? "GTA V Legacy" : null;
                 default: return null;
             }
         }
