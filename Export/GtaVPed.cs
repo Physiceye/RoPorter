@@ -564,6 +564,13 @@ namespace Rbx2Source.Export
    and rename it to {name}.yft.
 5. In mods/update/update.rpf, add to common/data/dlclist.xml:  <Item>dlcpacks:/{name}/</Item>
 6. In game, change model with a trainer and enter: {name}
+
+INSTRUCTIONS FOR Ped Selector mod:
+1. Open mods\update\x64\dlcpacks\pedselector\dlc.rpf\peds.rpf
+2. In the rpf, import XML on {name}.ydd.xml, .ymt.xml, etc..
+3. Add the donor's original binary .yft or import its XML, then rename to {name}.yft
+4. Add model with PedSelector.exe using Add Peds
+5. In game, change model with Ped Selector
 ";
     }
 }
